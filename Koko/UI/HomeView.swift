@@ -162,7 +162,7 @@ struct HomeView: View {
 
     private var subtitle: String {
         guard let paired else { return "No camera paired" }
-        return "Bluetooth · \(paired.variant == .secure ? "Secure" : "Basic")"
+        return paired.connectionDescription
     }
 
     private var statusStrip: some View {

@@ -12,6 +12,7 @@ enum PairedCameraStore {
     private static let cameraKey = "koko.pairedCamera"
     private static let identityKey = "koko.identityName"
     private static let speedKey = "koko.experimentalSpeed"
+    private static let clientUUIDKey = "koko.clientUUID128"
 
     private static let defaults = UserDefaults.standard
 
@@ -36,6 +37,18 @@ enum PairedCameraStore {
     static var identityName: String {
         get { defaults.string(forKey: identityKey) ?? "Koko" }
         set { defaults.set(newValue, forKey: identityKey) }
+    }
+
+    // MARK: Canon client UUID (stable 16-byte identity for just-works pairing)
+
+    static var clientUUID128: Data {
+        if let existing = defaults.data(forKey: clientUUIDKey), existing.count == 16 {
+            return existing
+        }
+        var uuid = UUID().uuid
+        let data = withUnsafeBytes(of: &uuid) { Data($0) }
+        defaults.set(data, forKey: clientUUIDKey)
+        return data
     }
 
     // MARK: Experimental: write speed into the geotag pad bytes

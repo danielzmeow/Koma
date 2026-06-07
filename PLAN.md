@@ -99,19 +99,35 @@ uint8  month, day, hour, minute, second
 - **后台**:Background Modes = `location` + `bluetooth-central`;CoreBluetooth state restoration 在相机重新出现时把 App 拉回后台续传坐标。
 - **自动连接**:配对一次后持久化 peripheral 标识;每次启动自动 `retrievePeripherals` + `connect`,无需任何点击。
 
+### 多品牌支持
+
+参考 furble,Koko 现支持所有具备 BLE geotag 能力的相机品牌(Nikon 无 GPS,故不含):
+
+| 品牌 | 代表机型 | 喂坐标方式 | 驱动 |
+|---|---|---|---|
+| **Fujifilm** X & GFX | X-S20 / X-T5 / GFX100 II … | pull:相机请求,App 应答(Secure/Basic 两种握手) | `FujifilmDriver` |
+| **Sony** Alpha & ZV | ZV-1F / α7 IV … | push:开启 location 服务后定时推送 | `SonyDriver` |
+| **Canon** EOS & PowerShot | EOS R6 II / RP / M6 … | push:机身确认配对 → 切拍摄模式 → 推送 | `CanonDriver` |
+
+品牌差异封装在 `CameraDriver` 之后;`GeotagCameraService` 持有统一的 CBCentralManager 与连接状态机,把 BLE 回调路由给当前驱动。Settings → Supported Cameras 列出全部支持机型(数据源 `SupportedDevices`)。
+
 ### 模块
 | 文件 | 职责 |
 |---|---|
-| `Models/FujifilmProtocol.swift` | 全部 UUID、变体枚举、坐标包编码 |
-| `Models/PairedCamera.swift` | 已配对相机的持久化模型 |
+| `Models/CameraBrand.swift` | 品牌枚举 + 显示辅助 + 支持机型目录 |
+| `Models/FujifilmProtocol.swift` / `SonyProtocol.swift` / `CanonProtocol.swift` | 各品牌 UUID 与坐标包编码 |
+| `Models/PairedCamera.swift` | 已配对相机的持久化模型(含品牌) |
 | `Services/PairedCameraStore.swift` | UserDefaults 存取 |
 | `Services/LocationService.swift` | CoreLocation(Always + 后台)|
-| `Services/FujifilmCameraService.swift` | CBCentralManager:扫描/配对/握手/重连/喂坐标,Secure+Basic |
+| `Services/CameraScanner.swift` | 广播解析 → `DiscoveredCamera`(多品牌匹配) |
+| `Services/CameraDriver.swift` | 驱动协议、`DriverHost`、工厂、基类 |
+| `Services/Drivers/*Driver.swift` | 各品牌握手与喂坐标实现 |
+| `Services/GeotagCameraService.swift` | CBCentralManager:扫描/配对/重连 + 连接状态机,路由给驱动 |
 | `State/AppModel.swift` | 编排 BLE + 定位 + Live Activity |
 | `Activity/GeotagActivityAttributes.swift` | Live Activity 数据(App 与 Widget 共享) |
 | `Activity/LiveActivityController.swift` | App 侧启动/更新/结束 Live Activity |
 | `App/KokoApp.swift` / `App/AppDelegate.swift` | 入口 + 后台启动引导 |
-| `UI/*` | 全新设计的界面 |
+| `UI/*` | 全新设计的界面(含 `SupportedDevicesView`) |
 
 ---
 
@@ -125,6 +141,7 @@ uint8  month, day, hour, minute, second
 - X-S20 究竟 Secure 还是 Basic → 真机确认(扫描页已内置探测)。
 - Secure 的 STATUS ack / 身份串细节 → furble 多机型验证过,真机兜底。
 - iOS 后台 BLE 回收边界 → state restoration 缓解。
+- Sony / Canon 驱动按 furble 协议实现,iOS 上的 bonding 触发与写入类型待真机验证(Canon 需机身确认配对;Sony 需相机开启 “位置信息链接”)。
 - 同一时刻只能一个 central 连相机 → geotag 用 Koko,传图切回 XApp(至 v2)。
 
 ---

@@ -15,7 +15,7 @@ import Foundation
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
-    let camera = FujifilmCameraService()
+    let camera = GeotagCameraService()
     let location = LocationService()
     private let liveActivity = LiveActivityController()
 
@@ -47,7 +47,10 @@ final class AppModel: ObservableObject {
         camera.objectWillChange
             .sink { [weak self] in Task { @MainActor in self?.refreshLiveActivity() } }
             .store(in: &cancellables)
-        location.onLocation = { [weak self] _ in self?.refreshLiveActivity() }
+        location.onLocation = { [weak self] _ in
+            self?.camera.locationUpdated()
+            self?.refreshLiveActivity()
+        }
 
         camera.bootstrap()
         location.start()
@@ -66,7 +69,7 @@ final class AppModel: ObservableObject {
 
     func pair(with discovered: DiscoveredCamera) {
         camera.pair(with: discovered)
-        liveActivity.start(cameraName: PairedCamera.displayName(for: discovered.name))
+        liveActivity.start(cameraName: discovered.displayName)
     }
 
     func forgetCamera() {

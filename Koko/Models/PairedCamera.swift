@@ -13,11 +13,13 @@ struct PairedCamera: Codable, Equatable, Sendable {
     var identifier: UUID
     /// Human-readable name shown in the UI.
     var name: String
-    /// Which handshake dialect this camera uses.
-    var variant: CameraVariant
-    /// Basic cameras: the 4-byte pairing token captured from the advertisement.
+    /// Manufacturer family — selects which BLE driver to use.
+    var brand: CameraBrand
+    /// Fujifilm only: which handshake dialect this camera uses.
+    var fujifilmVariant: CameraVariant?
+    /// Fujifilm Basic only: the 4-byte pairing token captured from the advertisement.
     var token: Data?
-    /// Secure cameras: the 5-byte serial captured from the advertisement (informational).
+    /// Fujifilm Secure only: the 5-byte serial captured from the advertisement (informational).
     var serial: Data?
     /// When this camera was first paired.
     var pairedAt: Date
@@ -25,14 +27,16 @@ struct PairedCamera: Codable, Equatable, Sendable {
     init(
         identifier: UUID,
         name: String,
-        variant: CameraVariant,
+        brand: CameraBrand,
+        fujifilmVariant: CameraVariant? = nil,
         token: Data? = nil,
         serial: Data? = nil,
         pairedAt: Date = Date()
     ) {
         self.identifier = identifier
         self.name = name
-        self.variant = variant
+        self.brand = brand
+        self.fujifilmVariant = fujifilmVariant
         self.token = token
         self.serial = serial
         self.pairedAt = pairedAt
@@ -41,11 +45,17 @@ struct PairedCamera: Codable, Equatable, Sendable {
 
 extension PairedCamera {
     /// Brand + model on one line, e.g. "FUJIFILM X-S20".
-    var displayName: String { Self.displayName(for: name) }
+    var displayName: String { brand.displayName(forCameraNamed: name) }
 
-    /// Prefix the official all-caps brand unless the name already carries it.
-    static func displayName(for name: String) -> String {
-        guard !name.isEmpty else { return "FUJIFILM Camera" }
-        return name.uppercased().hasPrefix("FUJIFILM") ? name : "FUJIFILM \(name)"
+    /// Short connection descriptor for the UI, e.g. "Bluetooth · Secure".
+    var connectionDescription: String {
+        switch brand {
+        case .fujifilm:
+            return "Bluetooth · \(fujifilmVariant == .basic ? "Basic" : "Secure")"
+        case .sony:
+            return "Bluetooth · Sony"
+        case .canon:
+            return "Bluetooth · Canon"
+        }
     }
 }

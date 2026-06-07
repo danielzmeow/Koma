@@ -54,10 +54,10 @@ struct PairingView: View {
                             model.pair(with: camera)
                         } label: {
                             HStack {
-                                Image(systemName: "camera")
+                                Image(systemName: camera.brand.symbolName)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(camera.name).font(.headline)
-                                    Text(camera.variant == .secure ? "Secure" : "Basic")
+                                    Text(camera.displayName).font(.headline)
+                                    Text(camera.brand.displayName)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }

@@ -27,6 +27,14 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Cameras") {
+                    NavigationLink {
+                        SupportedDevicesView()
+                    } label: {
+                        LabeledContent("Supported Cameras", value: supportedSummary)
+                    }
+                }
+
                 Section("Identity") {
                     TextField("Name shown on camera", text: $identityName)
                         .onSubmit { PairedCameraStore.identityName = identityName }
@@ -53,6 +61,10 @@ struct SettingsView: View {
         }
         .preferredColorScheme(.dark)
         .onDisappear { PairedCameraStore.identityName = identityName }
+    }
+
+    private var supportedSummary: String {
+        SupportedDevices.all.map(\.brand.displayName).joined(separator: ", ")
     }
 
     private var authorizationLabel: String {
