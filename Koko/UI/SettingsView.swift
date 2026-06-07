@@ -23,6 +23,7 @@ struct SettingsView: View {
             Form {
                 Section {
                     Toggle("Koko Active", isOn: $backgroundActive)
+                        .tint(.green)
                         .onChange(of: backgroundActive) { value in
                             model.setBackgroundActive(value)
                         }
@@ -54,6 +55,7 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Write speed into geotag", isOn: $writesSpeed)
+                        .tint(.green)
                         .onChange(of: writesSpeed) { value in
                             PairedCameraStore.writesSpeed = value
                         }
@@ -93,7 +95,8 @@ struct SettingsView: View {
     private var locationActionTitle: String {
         switch model.location.authorization {
         case .denied, .restricted: return "Open Settings"
-        case .authorizedWhenInUse: return "Allow Always"
+        case .authorizedWhenInUse:
+            return PairedCameraStore.hasAskedAlways ? "Allow Always in Settings" : "Allow Always"
         default: return "Grant Access"
         }
     }
@@ -101,10 +104,24 @@ struct SettingsView: View {
     private func handleLocationButton() {
         switch model.location.authorization {
         case .denied, .restricted:
-            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-        default:
+            openAppSettings()
+        case .authorizedWhenInUse:
+            // iOS only ever shows the "upgrade to Always" prompt once. After
+            // that, requestAlwaysAuthorization() is silently ignored, so fall
+            // back to deep-linking into Settings.
+            if PairedCameraStore.hasAskedAlways {
+                openAppSettings()
+            } else {
+                PairedCameraStore.hasAskedAlways = true
+                model.requestLocationPermission()
+            }
+        default: // notDetermined
             model.requestLocationPermission()
         }
+    }
+
+    private func openAppSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
     }
 
     private var appVersion: String {

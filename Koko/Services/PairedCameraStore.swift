@@ -14,6 +14,7 @@ enum PairedCameraStore {
     private static let speedKey = "koko.experimentalSpeed"
     private static let clientUUIDKey = "koko.clientUUID128"
     private static let backgroundActiveKey = "koko.backgroundActive"
+    private static let askedAlwaysKey = "koko.hasAskedAlways"
 
     private static let defaults = UserDefaults.standard
 
@@ -47,6 +48,12 @@ enum PairedCameraStore {
     static var backgroundActive: Bool {
         get { defaults.object(forKey: backgroundActiveKey) as? Bool ?? true }
         set { defaults.set(newValue, forKey: backgroundActiveKey) }
+    }
+
+    /// Whether we've already fired the one-shot "upgrade to Always" prompt.
+    static var hasAskedAlways: Bool {
+        get { defaults.bool(forKey: askedAlwaysKey) }
+        set { defaults.set(newValue, forKey: askedAlwaysKey) }
     }
 
     // MARK: Canon client UUID (stable 16-byte identity for just-works pairing)
