@@ -168,7 +168,7 @@ struct HomeView: View {
     private var statusStrip: some View {
         HStack(spacing: 22) {
             statusIcon(
-                connected: model.camera.state != .bluetoothOff && model.camera.state != .noCamera,
+                connected: ![.bluetoothOff, .noCamera, .paused].contains(model.camera.state),
                 on: "antenna.radiowaves.left.and.right",
                 off: "antenna.radiowaves.left.and.right.slash"
             )
@@ -342,6 +342,11 @@ private struct StatusPresentation {
             title = "Camera Away"
             detail = "Will reconnect automatically when in range"
             icon = "wifi.slash"
+            tint = Color(white: 0.55)
+        case .paused:
+            title = "Paused"
+            detail = "Koko is off. Turn it back on in Settings."
+            icon = "pause.circle.fill"
             tint = Color(white: 0.55)
         case .bluetoothOff:
             title = "Bluetooth Off"

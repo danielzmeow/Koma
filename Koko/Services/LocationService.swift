@@ -21,6 +21,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     private let manager = CLLocationManager()
     private var backgroundSession: Any?
+    private var isRunning = false
 
     // Reverse geocoding is rate-limited by Apple, so throttle by time + distance.
     private let geocoder = CLGeocoder()
@@ -43,19 +44,27 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         manager.requestAlwaysAuthorization()
     }
 
+    /// Begin delivering fixes. Idempotent — safe to call whenever the camera
+    /// connects. We deliberately do **not** use significant-location-change
+    /// monitoring: that would relaunch the app after a force-quit just because
+    /// the user moved. Instead the camera's BLE state restoration wakes us when
+    /// the camera reappears, and location only runs while a camera is connected.
     func start() {
+        guard !isRunning else { return }
+        isRunning = true
         // Background updates require the "location" UIBackgroundMode + Always (or WhenInUse) auth.
         if authorization == .authorizedAlways || authorization == .authorizedWhenInUse {
             manager.allowsBackgroundLocationUpdates = true
         }
         manager.startUpdatingLocation()
-        manager.startMonitoringSignificantLocationChanges()
         startBackgroundSessionIfAvailable()
     }
 
     func stop() {
+        guard isRunning else { return }
+        isRunning = false
         manager.stopUpdatingLocation()
-        manager.stopMonitoringSignificantLocationChanges()
+        manager.allowsBackgroundLocationUpdates = false
         if #available(iOS 17.0, *), let session = backgroundSession as? CLBackgroundActivitySession {
             session.invalidate()
         }

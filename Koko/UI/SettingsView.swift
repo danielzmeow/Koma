@@ -16,10 +16,22 @@ struct SettingsView: View {
 
     @State private var identityName = PairedCameraStore.identityName
     @State private var writesSpeed = PairedCameraStore.writesSpeed
+    @State private var backgroundActive = PairedCameraStore.backgroundActive
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("Koko Active", isOn: $backgroundActive)
+                        .onChange(of: backgroundActive) { value in
+                            model.setBackgroundActive(value)
+                        }
+                } header: {
+                    Text("Status")
+                } footer: {
+                    Text("When off, Koko fully stops — no Bluetooth, no location — until you turn it back on. While on, location runs only when your camera is connected; reconnection is handled over Bluetooth, so it still wakes up when the camera does.")
+                }
+
                 Section("Location") {
                     LabeledContent("Access", value: authorizationLabel)
                     if model.location.authorization != .authorizedAlways {

@@ -52,14 +52,33 @@ final class AppModel: ObservableObject {
             self?.refreshLiveActivity()
         }
 
+        // Location is expensive, so only run it while a camera is actually
+        // connected. Reconnection itself is handled by Bluetooth (a preserved
+        // pending connect), so dropping location while the camera sleeps doesn't
+        // hurt the walk-stop travel case — it just saves battery.
+        camera.$state
+            .map { $0 == .handshaking || $0 == .ready }
+            .removeDuplicates()
+            .sink { [weak self] needsLocation in
+                if needsLocation { self?.location.start() } else { self?.location.stop() }
+            }
+            .store(in: &cancellables)
+
         camera.bootstrap()
-        location.start()
 
         startLiveActivityIfPaired()
     }
 
     func requestLocationPermission() {
         location.requestAuthorization()
+    }
+
+    /// Master on/off switch surfaced in Settings.
+    var isBackgroundActive: Bool { camera.isActive }
+    func setBackgroundActive(_ active: Bool) {
+        camera.setActive(active)
+        if !active { liveActivity.end() }
+        else { startLiveActivityIfPaired() }
     }
 
     // MARK: Pairing surface

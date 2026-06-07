@@ -13,6 +13,7 @@ enum PairedCameraStore {
     private static let identityKey = "koko.identityName"
     private static let speedKey = "koko.experimentalSpeed"
     private static let clientUUIDKey = "koko.clientUUID128"
+    private static let backgroundActiveKey = "koko.backgroundActive"
 
     private static let defaults = UserDefaults.standard
 
@@ -37,6 +38,15 @@ enum PairedCameraStore {
     static var identityName: String {
         get { defaults.string(forKey: identityKey) ?? "Koko" }
         set { defaults.set(newValue, forKey: identityKey) }
+    }
+
+    // MARK: Background activity (master on/off switch)
+
+    /// Whether Koko should maintain the camera connection + location in the
+    /// background. Defaults to on; turning it off stands the app fully down.
+    static var backgroundActive: Bool {
+        get { defaults.object(forKey: backgroundActiveKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: backgroundActiveKey) }
     }
 
     // MARK: Canon client UUID (stable 16-byte identity for just-works pairing)

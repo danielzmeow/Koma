@@ -28,6 +28,7 @@ enum CameraConnectionState: Equatable {
     case handshaking
     case ready             // connected & feeding coordinates
     case disconnected      // paired but currently out of range
+    case paused            // user switched Koko off; no BLE, no location
 }
 
 @MainActor
@@ -41,6 +42,8 @@ final class GeotagCameraService: NSObject, ObservableObject {
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var lastSentCoordinate: CLLocationCoordinate2D?
     @Published private(set) var syncCount = 0
+    /// Master switch: when false, Koko stands fully down (no BLE, no location).
+    @Published private(set) var isActive: Bool = PairedCameraStore.backgroundActive
 
     /// Provider for the latest location, queried lazily when needed.
     var locationProvider: (() -> CLLocation?)?
@@ -138,6 +141,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
 
     /// Attempt to (re)connect to the paired camera. Idempotent.
     func connectPairedIfNeeded() {
+        guard isActive else { state = pairedCamera == nil ? .noCamera : .paused; return }
         guard central?.state == .poweredOn else { return }
         guard let paired = pairedCamera else { state = .noCamera; return }
 
@@ -163,6 +167,27 @@ final class GeotagCameraService: NSObject, ObservableObject {
             log("Searching for \(paired.displayName)…")
             state = .searching
             central.scanForPeripherals(withServices: nil, options: nil)
+        }
+    }
+
+    /// Master on/off. When turned off, cancel any connection and stop trying to
+    /// reconnect; when turned on, resume auto-connect. Persisted across launches.
+    func setActive(_ active: Bool) {
+        guard isActive != active else { return }
+        isActive = active
+        PairedCameraStore.backgroundActive = active
+        if active {
+            log("Koko resumed.")
+            connectPairedIfNeeded()
+        } else {
+            log("Koko paused — standing down (no Bluetooth, no location).")
+            central?.stopScan()
+            if let peripheral { central?.cancelPeripheralConnection(peripheral) }
+            peripheral = nil
+            characteristicsByUUID = [:]
+            driver = nil
+            stopPushTimer()
+            state = pairedCamera == nil ? .noCamera : .paused
         }
     }
 
@@ -285,7 +310,7 @@ extension GeotagCameraService: CBCentralManagerDelegate {
                     discoveredCameras.append(info)
                     log("Found \(info.displayName) [\(info.brand.displayName)]")
                 }
-            } else if let paired = pairedCamera, peripheral.identifier == paired.identifier {
+            } else if isActive, let paired = pairedCamera, peripheral.identifier == paired.identifier {
                 // Found our paired camera during a fallback scan — connect regardless of brand.
                 central.stopScan()
                 connect(to: peripheral)
@@ -323,14 +348,18 @@ extension GeotagCameraService: CBCentralManagerDelegate {
             driver = nil
             stopPushTimer()
             characteristicsByUUID = [:]
-            state = pairedCamera == nil ? .noCamera : .disconnected
-            // Durable reconnect: ask iOS to reconnect when the camera reappears.
-            if pairedCamera != nil {
-                central.connect(peripheral, options: [
-                    CBConnectPeripheralOptionNotifyOnDisconnectionKey: true,
-                ])
-                state = .searching
+            // Paused, or unpaired: stand down and don't re-arm.
+            guard isActive, pairedCamera != nil else {
+                state = pairedCamera == nil ? .noCamera : .paused
+                return
             }
+            // Durable reconnect: a no-timeout connect is preserved by the system
+            // and fires (waking the app if needed) when the camera reappears —
+            // this is what makes walk-stop travel reconnect without any polling.
+            central.connect(peripheral, options: [
+                CBConnectPeripheralOptionNotifyOnDisconnectionKey: true,
+            ])
+            state = .searching
         }
     }
 }
