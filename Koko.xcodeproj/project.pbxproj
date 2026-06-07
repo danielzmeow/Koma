@@ -6,14 +6,65 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		BF67756B2FD1238F00A608D3 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BF67756A2FD1238F00A608D3 /* WidgetKit.framework */; };
+		BF67756D2FD1238F00A608D3 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BF67756C2FD1238F00A608D3 /* SwiftUI.framework */; };
+		BF67757A2FD1239100A608D3 /* KokoLiveActivityExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BF6775682FD1238F00A608D3 /* KokoLiveActivityExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		BF6775782FD1239100A608D3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BF6775062FD11BD200A608D3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BF6775672FD1238F00A608D3;
+			remoteInfo = KokoLiveActivityExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		BF67757F2FD1239100A608D3 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				BF67757A2FD1239100A608D3 /* KokoLiveActivityExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		BF67750E2FD11BD200A608D3 /* Koko.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Koko.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BF6775682FD1238F00A608D3 /* KokoLiveActivityExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KokoLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BF67756A2FD1238F00A608D3 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		BF67756C2FD1238F00A608D3 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		BF67757B2FD1239100A608D3 /* Exceptions for "KokoLiveActivity" folder in "KokoLiveActivityExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = BF6775672FD1238F00A608D3 /* KokoLiveActivityExtension */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		BF6775102FD11BD200A608D3 /* Koko */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Koko;
+			sourceTree = "<group>";
+		};
+		BF67756E2FD1238F00A608D3 /* KokoLiveActivity */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				BF67757B2FD1239100A608D3 /* Exceptions for "KokoLiveActivity" folder in "KokoLiveActivityExtension" target */,
+			);
+			path = KokoLiveActivity;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -26,6 +77,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BF6775652FD1238F00A608D3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BF67756D2FD1238F00A608D3 /* SwiftUI.framework in Frameworks */,
+				BF67756B2FD1238F00A608D3 /* WidgetKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -33,6 +93,8 @@
 			isa = PBXGroup;
 			children = (
 				BF6775102FD11BD200A608D3 /* Koko */,
+				BF67756E2FD1238F00A608D3 /* KokoLiveActivity */,
+				BF6775692FD1238F00A608D3 /* Frameworks */,
 				BF67750F2FD11BD200A608D3 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,8 +103,18 @@
 			isa = PBXGroup;
 			children = (
 				BF67750E2FD11BD200A608D3 /* Koko.app */,
+				BF6775682FD1238F00A608D3 /* KokoLiveActivityExtension.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		BF6775692FD1238F00A608D3 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				BF67756A2FD1238F00A608D3 /* WidgetKit.framework */,
+				BF67756C2FD1238F00A608D3 /* SwiftUI.framework */,
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -55,10 +127,12 @@
 				BF67750A2FD11BD200A608D3 /* Sources */,
 				BF67750B2FD11BD200A608D3 /* Frameworks */,
 				BF67750C2FD11BD200A608D3 /* Resources */,
+				BF67757F2FD1239100A608D3 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				BF6775792FD1239100A608D3 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				BF6775102FD11BD200A608D3 /* Koko */,
@@ -69,6 +143,28 @@
 			productName = Koko;
 			productReference = BF67750E2FD11BD200A608D3 /* Koko.app */;
 			productType = "com.apple.product-type.application";
+		};
+		BF6775672FD1238F00A608D3 /* KokoLiveActivityExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BF67757C2FD1239100A608D3 /* Build configuration list for PBXNativeTarget "KokoLiveActivityExtension" */;
+			buildPhases = (
+				BF6775642FD1238F00A608D3 /* Sources */,
+				BF6775652FD1238F00A608D3 /* Frameworks */,
+				BF6775662FD1238F00A608D3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				BF67756E2FD1238F00A608D3 /* KokoLiveActivity */,
+			);
+			name = KokoLiveActivityExtension;
+			packageProductDependencies = (
+			);
+			productName = KokoLiveActivityExtension;
+			productReference = BF6775682FD1238F00A608D3 /* KokoLiveActivityExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -81,6 +177,9 @@
 				LastUpgradeCheck = 2640;
 				TargetAttributes = {
 					BF67750D2FD11BD200A608D3 = {
+						CreatedOnToolsVersion = 26.4;
+					};
+					BF6775672FD1238F00A608D3 = {
 						CreatedOnToolsVersion = 26.4;
 					};
 				};
@@ -100,12 +199,20 @@
 			projectRoot = "";
 			targets = (
 				BF67750D2FD11BD200A608D3 /* Koko */,
+				BF6775672FD1238F00A608D3 /* KokoLiveActivityExtension */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		BF67750C2FD11BD200A608D3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BF6775662FD1238F00A608D3 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -122,7 +229,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BF6775642FD1238F00A608D3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		BF6775792FD1239100A608D3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BF6775672FD1238F00A608D3 /* KokoLiveActivityExtension */;
+			targetProxy = BF6775782FD1239100A608D3 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		BF6775172FD11BD300A608D3 /* Debug */ = {
@@ -253,16 +375,23 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = KokoInfo.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Koko connects to your Fujifilm camera over Bluetooth to send GPS coordinates so your photos are geotagged.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Koko uses your location to feed GPS coordinates to your camera, even in the background, so every photo is geotagged.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Koko uses your location to feed GPS coordinates to your camera so your photos are geotagged.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = nz.owo.Koko;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -284,21 +413,88 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = KokoInfo.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Koko connects to your Fujifilm camera over Bluetooth to send GPS coordinates so your photos are geotagged.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Koko uses your location to feed GPS coordinates to your camera, even in the background, so every photo is geotagged.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Koko uses your location to feed GPS coordinates to your camera so your photos are geotagged.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = nz.owo.Koko;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		BF67757D2FD1239100A608D3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = KokoLiveActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = KokoLiveActivity;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = nz.owo.Koko.KokoLiveActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BF67757E2FD1239100A608D3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = KokoLiveActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = KokoLiveActivity;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = nz.owo.Koko.KokoLiveActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
@@ -323,6 +519,15 @@
 			buildConfigurations = (
 				BF67751A2FD11BD300A608D3 /* Debug */,
 				BF67751B2FD11BD300A608D3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BF67757C2FD1239100A608D3 /* Build configuration list for PBXNativeTarget "KokoLiveActivityExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BF67757D2FD1239100A608D3 /* Debug */,
+				BF67757E2FD1239100A608D3 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -1,0 +1,18 @@
+# Xcode build output
+build/
+DerivedData/
+*.xcuserstate
+
+# Xcode user-specific
+xcuserdata/
+
+# macOS
+.DS_Store
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# CocoaPods / Carthage (if used)
+Pods/
+Carthage/Build/
