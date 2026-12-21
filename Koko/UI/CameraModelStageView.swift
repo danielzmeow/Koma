@@ -62,6 +62,8 @@ struct CameraModelStageView: View {
 // MARK: - High-Craft Metallic Fallback Camera Visual (Rangefinder & Pentaprism)
 
 struct CameraHardwareVisual: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     var style: CameraBodyStyle = .rangefinder
     var brand: CameraBrand = .fujifilm
     var accentTint: Color = .kokoActive
@@ -70,8 +72,24 @@ struct CameraHardwareVisual: View {
     var scale: CGFloat = 0.92
     var showShadow: Bool = true
 
+    private var isDark: Bool { colorScheme == .dark }
+
     var body: some View {
         ZStack {
+            // Subtle studio backlight halo in Dark Mode so matte-black pentaprism bodies separate crisply
+            if isDark && showShadow && style == .pentaprism {
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color.white.opacity(0.11), Color.white.opacity(0.03), .clear],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 96 * scale
+                        )
+                    )
+                    .frame(width: 196 * scale, height: 132 * scale)
+            }
+
             if showShadow {
                 Ellipse()
                     .fill(Color.black.opacity(0.28))
@@ -331,11 +349,17 @@ struct CameraHardwareVisual: View {
             PentaprismHumpShape()
                 .fill(
                     LinearGradient(
-                        colors: [
-                            Color(red: 0.25, green: 0.255, blue: 0.28),
-                            Color(red: 0.15, green: 0.155, blue: 0.175),
-                            Color(red: 0.11, green: 0.115, blue: 0.13),
-                        ],
+                        colors: isDark
+                            ? [
+                                Color(red: 0.34, green: 0.35, blue: 0.38),
+                                Color(red: 0.22, green: 0.23, blue: 0.26),
+                                Color(red: 0.16, green: 0.165, blue: 0.19),
+                            ]
+                            : [
+                                Color(red: 0.25, green: 0.255, blue: 0.28),
+                                Color(red: 0.15, green: 0.155, blue: 0.175),
+                                Color(red: 0.11, green: 0.115, blue: 0.13),
+                            ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -343,12 +367,22 @@ struct CameraHardwareVisual: View {
                 .frame(width: 68, height: 24)
                 .overlay(
                     PentaprismHumpShape()
-                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(isDark ? 0.52 : 0.18),
+                                    Color.white.opacity(isDark ? 0.20 : 0.08),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: isDark ? 1.1 : 0.8
+                        )
                 )
                 .overlay(
                     // Crisp machined crown specular highlight
                     RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(Color.white.opacity(0.24))
+                        .fill(Color.white.opacity(isDark ? 0.42 : 0.24))
                         .frame(width: 36, height: 1)
                         .offset(y: -10.5)
                 )
@@ -359,7 +393,7 @@ struct CameraHardwareVisual: View {
 
             // Subtle machined center crest line / optical logo recess
             RoundedRectangle(cornerRadius: 1, style: .continuous)
-                .fill(Color.white.opacity(0.14))
+                .fill(Color.white.opacity(isDark ? 0.24 : 0.14))
                 .frame(width: 16, height: 2)
                 .offset(y: 9)
         }
@@ -393,13 +427,19 @@ struct CameraHardwareVisual: View {
     private var pentaprismChassis: some View {
         let bodyShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return ZStack {
-            // Pro matte-black magnesium alloy finish
+            // Pro matte-black magnesium alloy finish (lifted slightly to brushed gunmetal in Dark Mode)
             LinearGradient(
-                colors: [
-                    Color(red: 0.19, green: 0.195, blue: 0.215),
-                    Color(red: 0.11, green: 0.115, blue: 0.13),
-                    Color(red: 0.14, green: 0.145, blue: 0.165),
-                ],
+                colors: isDark
+                    ? [
+                        Color(red: 0.26, green: 0.27, blue: 0.30),
+                        Color(red: 0.16, green: 0.17, blue: 0.19),
+                        Color(red: 0.20, green: 0.21, blue: 0.235),
+                    ]
+                    : [
+                        Color(red: 0.19, green: 0.195, blue: 0.215),
+                        Color(red: 0.11, green: 0.115, blue: 0.13),
+                        Color(red: 0.14, green: 0.145, blue: 0.165),
+                    ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -408,16 +448,21 @@ struct CameraHardwareVisual: View {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
                     LinearGradient(
-                        colors: [
-                            Color(red: 0.24, green: 0.245, blue: 0.27),
-                            Color(red: 0.16, green: 0.165, blue: 0.185),
-                        ],
+                        colors: isDark
+                            ? [
+                                Color(red: 0.33, green: 0.34, blue: 0.37),
+                                Color(red: 0.22, green: 0.23, blue: 0.26),
+                            ]
+                            : [
+                                Color(red: 0.24, green: 0.245, blue: 0.27),
+                                Color(red: 0.16, green: 0.165, blue: 0.185),
+                            ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     Rectangle()
-                        .fill(Color.white.opacity(0.18))
-                        .frame(height: 0.8)
+                        .fill(Color.white.opacity(isDark ? 0.34 : 0.18))
+                        .frame(height: 0.9)
                 }
                 .frame(height: 20)
 
@@ -437,7 +482,7 @@ struct CameraHardwareVisual: View {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [Color(white: 0.36), Color(white: 0.18), Color(white: 0.32)],
+                                colors: [Color(white: 0.48), Color(white: 0.24), Color(white: 0.42)],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
@@ -452,7 +497,7 @@ struct CameraHardwareVisual: View {
                     // Subtle Canon/Sony red/accent grip line detail
                     if brand == .canon {
                         RoundedRectangle(cornerRadius: 1, style: .continuous)
-                            .fill(Color(red: 0.82, green: 0.14, blue: 0.16))
+                            .fill(Color(red: 0.86, green: 0.16, blue: 0.18))
                             .frame(width: 16, height: 2)
                             .padding(.top, 16)
                     }
@@ -465,7 +510,19 @@ struct CameraHardwareVisual: View {
             }
         }
         .clipShape(bodyShape)
-        .overlay(bodyShape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+        .overlay(
+            bodyShape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isDark ? 0.44 : 0.16),
+                        Color.white.opacity(isDark ? 0.18 : 0.08),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: isDark ? 1.05 : 0.75
+            )
+        )
         .shadow(color: Color.black.opacity(0.26), radius: 13, y: 6)
     }
 
@@ -567,12 +624,15 @@ struct CameraHardwareVisual: View {
     }
 
     private func knurledDial(width: CGFloat, height: CGFloat, dark: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 2, style: .continuous)
+        let darkColors = isDark
+            ? [Color(white: 0.56), Color(white: 0.32), Color(white: 0.50), Color(white: 0.26)]
+            : [Color(white: 0.36), Color(white: 0.20), Color(white: 0.32), Color(white: 0.16)]
+        let lightColors = [Color(white: 0.88), Color(white: 0.64), Color(white: 0.82), Color(white: 0.54)]
+
+        return RoundedRectangle(cornerRadius: 2, style: .continuous)
             .fill(
                 LinearGradient(
-                    colors: dark
-                        ? [Color(white: 0.36), Color(white: 0.20), Color(white: 0.32), Color(white: 0.16)]
-                        : [Color(white: 0.88), Color(white: 0.64), Color(white: 0.82), Color(white: 0.54)],
+                    colors: dark ? darkColors : lightColors,
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -580,7 +640,10 @@ struct CameraHardwareVisual: View {
             .frame(width: width, height: height)
             .overlay(
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .strokeBorder(Color.black.opacity(dark ? 0.45 : 0.22), lineWidth: 0.5)
+                    .strokeBorder(
+                        dark && isDark ? Color.white.opacity(0.28) : Color.black.opacity(dark ? 0.45 : 0.22),
+                        lineWidth: 0.5
+                    )
             )
     }
 
