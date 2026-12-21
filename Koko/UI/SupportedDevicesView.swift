@@ -38,6 +38,5 @@ struct SupportedDevicesView: View {
         .background(KokoBackground())
         .navigationTitle("Supported Cameras")
         .navigationBarTitleDisplayMode(.inline)
-        .preferredColorScheme(.dark)
     }
 }

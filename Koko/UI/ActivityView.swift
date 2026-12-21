@@ -20,7 +20,6 @@ struct ActivityView: View {
             .navigationTitle("Activity")
             .navigationBarTitleDisplayMode(.large)
         }
-        .preferredColorScheme(.dark)
     }
 
     @ViewBuilder
@@ -44,7 +43,7 @@ struct ActivityView: View {
                     ForEach(Array(model.logLines.enumerated().reversed()), id: \.offset) { _, line in
                         Text(line)
                             .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(.primary.opacity(0.85))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 6)

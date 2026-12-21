@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var identityName = PairedCameraStore.identityName
     @State private var writesSpeed = PairedCameraStore.writesSpeed
     @State private var backgroundActive = PairedCameraStore.backgroundActive
+    @State private var confirmingForget = false
 
     var body: some View {
         NavigationStack {
@@ -41,6 +42,13 @@ struct SettingsView: View {
                 }
 
                 Section("Cameras") {
+                    if let paired = model.camera.pairedCamera {
+                        LabeledContent("Paired", value: paired.displayName)
+                        LabeledContent("Link", value: paired.connectionDescription)
+                        Button("Forget Camera", role: .destructive) {
+                            confirmingForget = true
+                        }
+                    }
                     NavigationLink {
                         SupportedDevicesView()
                     } label: {
@@ -73,8 +81,19 @@ struct SettingsView: View {
             .background(KokoBackground())
             .navigationTitle("Settings")
         }
-        .preferredColorScheme(.dark)
         .onDisappear { PairedCameraStore.identityName = identityName }
+        .confirmationDialog(
+            "Forget \(model.camera.pairedCamera?.displayName ?? "Camera")?",
+            isPresented: $confirmingForget,
+            titleVisibility: .visible
+        ) {
+            Button("Forget Camera", role: .destructive) {
+                model.forgetCamera()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("You will need to pair again to resume automatic GPS tagging.")
+        }
     }
 
     private var supportedSummary: String {
