@@ -145,3 +145,19 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         _ = error
     }
 }
+
+#if DEBUG
+extension LocationService {
+    func applyDebugLocation(
+        _ location: CLLocation?,
+        placeName: String?,
+        authorization: CLAuthorizationStatus? = nil
+    ) {
+        self.location = location
+        self.placeName = placeName
+        if let authorization {
+            self.authorization = authorization
+        }
+    }
+}
+#endif

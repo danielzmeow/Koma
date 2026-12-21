@@ -85,6 +85,14 @@ final class GeotagCameraService: NSObject, ObservableObject {
     // MARK: Pairing
 
     func startPairingScan() {
+        #if DEBUG
+        if central?.state != .poweredOn {
+            isScanningForPairing = true
+            discoveredCameras = Self.debugMockDiscoveredCameras
+            log("[Debug] Populated \(discoveredCameras.count) mock cameras for pairing preview")
+            return
+        }
+        #endif
         guard central?.state == .poweredOn else { return }
         discoveredCameras = []
         isScanningForPairing = true
@@ -108,6 +116,24 @@ final class GeotagCameraService: NSObject, ObservableObject {
     func pair(with discovered: DiscoveredCamera) {
         stopPairingScan()
         central?.stopScan()
+        #if DEBUG
+        if central?.state != .poweredOn {
+            let camera = PairedCamera(
+                identifier: discovered.id,
+                name: discovered.name,
+                brand: discovered.brand,
+                fujifilmVariant: discovered.fujifilmVariant,
+                token: discovered.token,
+                serial: discovered.serial
+            )
+            pairedCamera = camera
+            state = .ready
+            lastSyncDate = Date()
+            syncCount = max(syncCount, 1)
+            log("[Debug] Paired with mock camera \(camera.displayName)")
+            return
+        }
+        #endif
         guard let p = central.retrievePeripherals(withIdentifiers: [discovered.id]).first else {
             log("Could not retrieve peripheral \(discovered.id)")
             return
@@ -439,3 +465,59 @@ private extension GeotagCameraService {
         driver.start()
     }
 }
+
+#if DEBUG
+extension GeotagCameraService {
+    static let debugMockDiscoveredCameras: [DiscoveredCamera] = [
+        DiscoveredCamera(
+            id: UUID(uuidString: "11111111-2222-3333-4444-555555555551")!,
+            name: "X-E5",
+            brand: .fujifilm,
+            fujifilmVariant: .secure,
+            token: nil,
+            serial: Data([0x01, 0x02, 0x03, 0x04, 0x05]),
+            rssi: -48
+        ),
+        DiscoveredCamera(
+            id: UUID(uuidString: "11111111-2222-3333-4444-555555555552")!,
+            name: "ILCE-7M4",
+            brand: .sony,
+            fujifilmVariant: nil,
+            token: nil,
+            serial: nil,
+            rssi: -67
+        ),
+        DiscoveredCamera(
+            id: UUID(uuidString: "11111111-2222-3333-4444-555555555553")!,
+            name: "EOS R6 Mark II",
+            brand: .canon,
+            fujifilmVariant: nil,
+            token: nil,
+            serial: nil,
+            rssi: -88
+        ),
+    ]
+
+    func applyDebugState(
+        state: CameraConnectionState,
+        pairedCamera: PairedCamera?,
+        lastSyncDate: Date?,
+        lastSentCoordinate: CLLocationCoordinate2D?,
+        syncCount: Int,
+        isActive: Bool
+    ) {
+        self.state = state
+        self.pairedCamera = pairedCamera
+        self.lastSyncDate = lastSyncDate
+        self.lastSentCoordinate = lastSentCoordinate
+        self.syncCount = syncCount
+        self.isActive = isActive
+    }
+
+    func debugRecordSync(coordinate: CLLocationCoordinate2D) {
+        lastSentCoordinate = coordinate
+        lastSyncDate = Date()
+        syncCount += 1
+    }
+}
+#endif
