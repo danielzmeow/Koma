@@ -1,0 +1,139 @@
+//
+//  GeotagActivityAttributes.swift
+//  Koma
+//
+//  Single source of truth shared between the Koma app target and the
+//  KomaLiveActivityExtension widget target.
+//
+
+import ActivityKit
+import Foundation
+
+/// High-level geotagging state rendered by the Lock Screen card and Dynamic Island.
+public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendable, CaseIterable {
+    case ready
+    case searching
+    case connecting
+    case disconnected
+    case bluetoothOff
+    case unauthorized
+    case paused
+
+    public var label: String {
+        switch self {
+        case .ready: return "Tagging"
+        case .searching: return "Searching"
+        case .connecting: return "Connecting"
+        case .disconnected: return "Away"
+        case .bluetoothOff: return "BT Off"
+        case .unauthorized: return "Blocked"
+        case .paused: return "Paused"
+        }
+    }
+
+    public var compactBadge: String? {
+        switch self {
+        case .ready: return nil
+        case .searching: return "SCAN"
+        case .connecting: return "LINK"
+        case .disconnected: return "AWAY"
+        case .bluetoothOff: return "OFF"
+        case .unauthorized: return "LOCK"
+        case .paused: return "HOLD"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .ready: return "location.fill"
+        case .searching: return "dot.radiowaves.left.and.right"
+        case .connecting: return "antenna.radiowaves.left.and.right"
+        case .disconnected: return "location.slash"
+        case .bluetoothOff, .unauthorized: return "exclamationmark.triangle.fill"
+        case .paused: return "pause.fill"
+        }
+    }
+
+    public var placeSymbolName: String {
+        switch self {
+        case .ready: return "mappin.and.ellipse"
+        case .searching: return "dot.radiowaves.left.and.right"
+        case .connecting: return "antenna.radiowaves.left.and.right"
+        case .disconnected: return "mappin.slash"
+        case .bluetoothOff: return "antenna.radiowaves.left.and.right.slash"
+        case .unauthorized: return "exclamationmark.triangle.fill"
+        case .paused: return "pause.circle"
+        }
+    }
+
+    public var fallbackHint: String {
+        switch self {
+        case .ready: return "Locating…"
+        case .searching: return "Looking for camera…"
+        case .connecting: return "Negotiating geotag link…"
+        case .disconnected: return "Camera out of range"
+        case .bluetoothOff: return "Turn on Bluetooth in Control Center"
+        case .unauthorized: return "Allow Bluetooth access in Settings"
+        case .paused: return "Geotagging paused"
+        }
+    }
+
+    public var supportsToggleAction: Bool {
+        switch self {
+        case .bluetoothOff, .unauthorized:
+            return false
+        case .ready, .searching, .connecting, .disconnected, .paused:
+            return true
+        }
+    }
+}
+
+public nonisolated struct GeotagActivityAttributes: ActivityAttributes, Sendable {
+    public nonisolated struct ContentState: Codable, Hashable, Sendable {
+        public var cameraName: String
+        public var modelTitle: String
+        public var status: GeotagActivityStatus
+        public var latitude: Double?
+        public var longitude: Double?
+        public var altitude: Double?
+        public var horizontalAccuracy: Double?
+        public var placeName: String?
+        public var lastSync: Date?
+        public var syncCount: Int
+
+        public init(
+            cameraName: String = "FUJIFILM Camera",
+            modelTitle: String? = nil,
+            status: GeotagActivityStatus = .searching,
+            latitude: Double? = nil,
+            longitude: Double? = nil,
+            altitude: Double? = nil,
+            horizontalAccuracy: Double? = nil,
+            placeName: String? = nil,
+            lastSync: Date? = nil,
+            syncCount: Int = 0
+        ) {
+            self.cameraName = cameraName
+            self.modelTitle = modelTitle ?? cameraName
+            self.status = status
+            self.latitude = latitude
+            self.longitude = longitude
+            self.altitude = altitude
+            self.horizontalAccuracy = horizontalAccuracy
+            self.placeName = placeName
+            self.lastSync = lastSync
+            self.syncCount = syncCount
+        }
+
+        public var isConnected: Bool { status == .ready }
+        public var hasCoordinates: Bool { latitude != nil && longitude != nil }
+
+        public var compactModelLabel: String {
+            let label = modelTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if label.count <= 7 { return label }
+            return String(label.prefix(7))
+        }
+    }
+
+    public init() {}
+}

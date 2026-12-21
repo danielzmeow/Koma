@@ -16,3 +16,7 @@ xcuserdata/
 # CocoaPods / Carthage (if used)
 Pods/
 Carthage/Build/
+
+# Local agent/design metadata
+.artideck/
+

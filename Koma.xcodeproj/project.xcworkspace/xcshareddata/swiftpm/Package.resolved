@@ -1,0 +1,15 @@
+{
+  "originHash" : "2a9726bec1d76cfaed3883ada506c9d51e62b7c7aed069b52acefaaae10bae8f",
+  "pins" : [
+    {
+      "identity" : "fujikit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/maam00/fujikit.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "becd89398116602c0a6151a02d1cdb528f758c91"
+      }
+    }
+  ],
+  "version" : 3
+}

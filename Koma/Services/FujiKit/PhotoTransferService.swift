@@ -1,0 +1,746 @@
+//
+//  PhotoTransferService.swift
+//  Koma
+//
+//  Unified photo & video transfer engine backed by FujiKit:
+//   - Camera Wi-Fi (BLE wake via Koma's shared GATTClient → NEHotspotConfiguration → ReadOnlyPTP)
+//   - USB-C Card Reader (ImageCaptureFileSource — includes .RAF RAWs on iPhone/iPad USB-C)
+//   - External SD Card / Files Folder (FolderSource)
+//   - Apple Photos Fujifilm Archive (PhotoLibrarySource)
+//  Plus local library browsing with FujiKit ExifReader & ShotLook film-simulation decoding.
+//
+
+import Combine
+import Foundation
+import FujiKit
+import Photos
+import UIKit
+
+enum TransferRouteOption: String, CaseIterable, Identifiable {
+    case wifi = "Wi-Fi"
+    case usb = "USB-C"
+    case folder = "Folder"
+    case photos = "Photos"
+
+    var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .wifi: return "wifi"
+        case .usb: return "cable.connector"
+        case .folder: return "folder"
+        case .photos: return "photo.on.rectangle"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .wifi: return "BLE wake + PTP/IP (JPEG & Video)"
+        case .usb: return "USB-C Card Reader (RAW + JPEG)"
+        case .folder: return "SD Card Reader / Files Folder"
+        case .photos: return "Scan Fujifilm shots in Photos"
+        }
+    }
+}
+
+enum WifiConnectionPhase: Equatable {
+    case idle
+    case wakingBLE
+    case joiningWifi(String)
+    case connectingPTP
+    case connected(cameraName: String, count: Int, battery: UInt32?)
+    case failed(String)
+
+    var isBusy: Bool {
+        switch self {
+        case .wakingBLE, .joiningWifi, .connectingPTP: return true
+        default: return false
+        }
+    }
+
+    var isConnected: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+}
+
+struct ImportedPhoto: Identifiable, Hashable {
+    let id: String
+    let url: URL
+    let thumbnailURL: URL?
+    let fileName: String
+    let day: String
+    let kind: ImportFileKind
+    let fileSize: Int
+    let cameraModel: String?
+    let route: String?
+    let exif: ExifInfo?
+    let look: ShotLook
+
+    static func == (lhs: ImportedPhoto, rhs: ImportedPhoto) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+
+    var filmSimulationLabel: String? {
+        switch look {
+        case .filmSimulation(let sim): return sim.rawValue
+        case .unknownCode: return look.label
+        case .notRecorded: return nil
+        }
+    }
+}
+
+struct ImportedDayGroup: Identifiable, Hashable {
+    let day: String
+    let photos: [ImportedPhoto]
+
+    var id: String { day }
+}
+
+@MainActor
+final class PhotoTransferService: ObservableObject {
+    // MARK: Library location
+
+    static var libraryRoot: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Koma", isDirectory: true)
+    }
+
+    let library = ImportLibrary(root: PhotoTransferService.libraryRoot)
+
+    // MARK: Published state
+
+    @Published var selectedRoute: TransferRouteOption = .wifi
+    @Published var wifiPhase: WifiConnectionPhase = .idle
+    @Published var cameraPrompt: String?
+    @Published var wifiCredentials: CameraWifiCredentials?
+    @Published var photoSize: PhotoSize = .original
+    @Published var includeMovies = false
+    @Published var includeRAW = true
+    @Published var lastCountLimit: Int? = 30
+    @Published var autoSaveToPhotos: Bool = PairedCameraStore.autoSaveToPhotos {
+        didSet { PairedCameraStore.autoSaveToPhotos = autoSaveToPhotos }
+    }
+
+    // Active camera browse session (Wi-Fi or USB-C)
+    @Published private(set) var remoteItems: [ImportItem] = []
+    @Published private(set) var thumbnails: [String: Data] = [:]
+    @Published var selectedItemIDs: Set<String> = []
+    @Published private(set) var isImporting = false
+    @Published private(set) var statusMessage: String?
+    @Published private(set) var downloadProgress: Double = 0
+    @Published private(set) var currentFileLabel: String?
+    @Published private(set) var lastSummary: ImportSummary?
+    @Published private(set) var lastError: String?
+
+    // Local imported library
+    @Published private(set) var importedDays: [ImportedDayGroup] = []
+    @Published private(set) var isLoadingLibrary = false
+
+    var onLog: ((String) -> Void)?
+
+    // Active transport handles
+    private var activeWifiCamera: FujiWifiCamera?
+    private var activeUSBSource: ImageCaptureFileSource?
+    private var activeJoinedSSID: String?
+    private var activeTask: Task<Void, Never>?
+    private var keepAliveTask: Task<Void, Never>?
+    private var loadingThumbIDs: Set<String> = []
+
+    init() {
+        reloadLibrary()
+    }
+
+    // MARK: - Wi-Fi Gallery Connect (BLE Wake via shared Koma GATTClient → NEHotspotConfiguration → PTP/IP)
+
+    func connectWifi(
+        using gatt: any GATTClient,
+        skipBLEWake: Bool = false,
+        manualSSID: String? = nil,
+        manualPassword: String = ""
+    ) {
+        cancelActiveOperation()
+        lastError = nil
+        cameraPrompt = nil
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let creds: CameraWifiCredentials?
+                if skipBLEWake {
+                    if let ssid = manualSSID?.trimmingCharacters(in: .whitespacesAndNewlines), !ssid.isEmpty {
+                        creds = CameraWifiCredentials(ssid: ssid, password: manualPassword)
+                    } else {
+                        creds = nil
+                    }
+                } else {
+                    self.wifiPhase = .wakingBLE
+                    self.statusMessage = "Waking camera Wi-Fi over Bluetooth…"
+                    self.log("Waking camera Wi-Fi over Koma BLE link…")
+
+                    let wakeCreds = try await FujiWifiWake.run(gatt, function: FujiWifiWake.inCameraViewing) { msg in
+                        Task { @MainActor [weak self] in self?.log("BLE wake: \(msg)") }
+                    }
+                    self.wifiCredentials = wakeCreds
+                    creds = wakeCreds
+                }
+
+                try Task.checkCancellation()
+
+                if let creds {
+                    self.wifiPhase = .joiningWifi(creds.ssid)
+                    self.statusMessage = "Joining \(creds.ssid)…"
+                    self.log("Joining camera Wi-Fi \(creds.description)…")
+                    try await HotspotWifiJoiner.join(creds) { msg in
+                        Task { @MainActor [weak self] in self?.log("Wi-Fi join: \(msg)") }
+                    }
+                    self.activeJoinedSSID = creds.ssid
+                }
+
+                try Task.checkCancellation()
+
+                self.wifiPhase = .connectingPTP
+                self.statusMessage = "Connecting to camera gallery…"
+                let clientName = PairedCameraStore.identityName
+                var cfg = FujiWifiCamera.Config()
+                cfg.transport.clientName = clientName
+                cfg.photoSize = self.photoSize
+
+                let rejoinCreds = creds
+                let camera = FujiWifiCamera(
+                    config: cfg,
+                    log: { msg in
+                        Task { @MainActor [weak self] in self?.log("Wi-Fi: \(msg)") }
+                    },
+                    prompt: { promptText in
+                        Task { @MainActor [weak self] in
+                            self?.cameraPrompt = promptText
+                            self?.statusMessage = promptText
+                            self?.log("Camera prompt: \(promptText)")
+                        }
+                    },
+                    rejoin: rejoinCreds.map { c in
+                        {
+                            do {
+                                try await HotspotWifiJoiner.join(c)
+                                return true
+                            } catch {
+                                return false
+                            }
+                        }
+                    }
+                )
+                self.activeWifiCamera = camera
+
+                let gallery = try await camera.connect()
+                self.cameraPrompt = nil
+                self.statusMessage = "Listing photos…"
+
+                let hint = ListHint(since: nil, last: self.lastCountLimit)
+                let listed = try await camera.list(hint: hint)
+                let filtered = listed.filter { item in
+                    switch item.kind {
+                    case .jpeg, .heif: return true
+                    case .movie: return self.includeMovies
+                    case .raw: return false
+                    case .other: return false
+                    }
+                }.sorted { a, b in
+                    switch (a.captured, b.captured) {
+                    case let (x?, y?) where x != y: return x > y
+                    default: return a.name > b.name
+                    }
+                }
+
+                self.remoteItems = filtered
+                self.thumbnails = [:]
+                self.selectedItemIDs = []
+                let camName = gallery.cameraName ?? "FUJIFILM"
+                self.wifiPhase = .connected(cameraName: camName, count: filtered.count, battery: gallery.battery)
+                self.statusMessage = "\(filtered.count) items ready on \(camName)"
+                self.log("Wi-Fi gallery connected: \(camName), \(filtered.count) items")
+                self.startWifiKeepAlive()
+            } catch is CancellationError {
+                self.wifiPhase = .idle
+                self.statusMessage = "Cancelled"
+            } catch {
+                self.wifiPhase = .failed(error.localizedDescription)
+                self.lastError = "\(error)"
+                self.statusMessage = nil
+                self.log("Wi-Fi connect failed: \(error)")
+            }
+        }
+    }
+
+    // MARK: - USB-C Card Reader Connect (iPhone/iPad USB-C via ImageCaptureCore)
+
+    func connectUSB() {
+        cancelActiveOperation()
+        lastError = nil
+        cameraPrompt = nil
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            self.wifiPhase = .connectingPTP
+            self.statusMessage = "Waiting for USB-C Fujifilm camera (USB CARD READER mode)…"
+            self.log("Opening USB-C ImageCaptureCore card source…")
+
+            let source = ImageCaptureFileSource()
+            source.trace = { msg in
+                Task { @MainActor [weak self] in self?.log("USB: \(msg)") }
+            }
+            self.activeUSBSource = source
+
+            do {
+                try await source.connect()
+                let listed = try await source.list(hint: ListHint(since: nil, last: self.lastCountLimit))
+                let filtered = listed.filter { item in
+                    switch item.kind {
+                    case .jpeg, .heif: return true
+                    case .raw: return self.includeRAW
+                    case .movie: return self.includeMovies
+                    case .other: return false
+                    }
+                }.sorted { a, b in
+                    switch (a.captured, b.captured) {
+                    case let (x?, y?) where x != y: return x > y
+                    default: return a.name > b.name
+                    }
+                }
+
+                let limited = self.lastCountLimit.map { Array(filtered.prefix($0)) } ?? filtered
+                self.remoteItems = limited
+                self.thumbnails = [:]
+                self.selectedItemIDs = []
+                let name = source.cameraName ?? "FUJIFILM USB"
+                self.wifiPhase = .connected(cameraName: name, count: limited.count, battery: nil)
+                self.statusMessage = "\(limited.count) files ready on \(name)"
+                self.log("USB-C card listed: \(name), \(limited.count) items")
+            } catch is CancellationError {
+                self.wifiPhase = .idle
+                self.statusMessage = "Cancelled"
+            } catch {
+                self.wifiPhase = .failed("\(error)")
+                self.lastError = "\(error)"
+                self.log("USB-C connect failed: \(error)")
+            }
+        }
+    }
+
+    // MARK: - Thumbnails & Selective Download
+
+    func loadThumbnailIfNeeded(for item: ImportItem) {
+        guard thumbnails[item.id] == nil, !loadingThumbIDs.contains(item.id) else { return }
+        guard let source = currentCameraSource else { return }
+        loadingThumbIDs.insert(item.id)
+
+        Task { [weak self] in
+            defer { Task { @MainActor [weak self] in self?.loadingThumbIDs.remove(item.id) } }
+            if let data = try? await source.thumbnail(for: item), !data.isEmpty {
+                await MainActor.run {
+                    self?.thumbnails[item.id] = data
+                }
+            }
+        }
+    }
+
+    func toggleSelection(_ item: ImportItem) {
+        if selectedItemIDs.contains(item.id) {
+            selectedItemIDs.remove(item.id)
+        } else {
+            selectedItemIDs.insert(item.id)
+        }
+    }
+
+    func selectAllRemote() {
+        selectedItemIDs = Set(remoteItems.map(\.id))
+    }
+
+    func clearSelection() {
+        selectedItemIDs.removeAll()
+    }
+
+    func updatePhotoSize(_ size: PhotoSize) {
+        photoSize = size
+        Task { [weak self] in
+            await self?.activeWifiCamera?.setPhotoSize(size)
+        }
+    }
+
+    func downloadSelected() {
+        let targets = remoteItems.filter { selectedItemIDs.contains($0.id) }
+        downloadItems(targets)
+    }
+
+    func downloadAllRemote() {
+        downloadItems(remoteItems)
+    }
+
+    private func downloadItems(_ items: [ImportItem]) {
+        guard !items.isEmpty, let source = currentCameraSource else { return }
+        guard !isImporting else { return }
+
+        isImporting = true
+        lastError = nil
+        downloadProgress = 0
+        currentFileLabel = nil
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isImporting = false
+                self.currentFileLabel = nil
+            }
+            var savedCount = 0
+            var totalBytes = 0
+            let totalCount = items.count
+
+            for (idx, item) in items.enumerated() {
+                if Task.isCancelled { break }
+                self.currentFileLabel = "\(item.name) (\(idx + 1)/\(totalCount))"
+                self.statusMessage = "Downloading \(item.name) (\(idx + 1)/\(totalCount))…"
+
+                do {
+                    let day = item.dayKey
+                    let status = try await self.library.status(of: item, day: day, route: source.route)
+                    let fileName: String
+                    switch status {
+                    case .new(let name):
+                        fileName = name
+                    case .already, .adopted:
+                        self.log("Skipped \(item.name) (already in library)")
+                        self.downloadProgress = Double(idx + 1) / Double(totalCount)
+                        continue
+                    }
+
+                    let staged = try await self.library.stagingURL(for: item)
+                    let bytes = try await source.download(item, to: staged) { got, total in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            let fileFrac = total.map { $0 > 0 ? min(1.0, Double(got) / Double($0)) : 0 } ?? 0
+                            self.downloadProgress = (Double(idx) + fileFrac) / Double(totalCount)
+                        }
+                    }
+
+                    let exif = Self.readHeadEXIF(url: staged)
+                    let captured = exif?.captured ?? item.captured
+                    let finalDay = captured?.dayKey ?? day
+                    var stamped = item
+                    stamped.camera = exif?.model ?? item.camera
+
+                    let (finalURL, _) = try await self.library.commit(
+                        staged: staged,
+                        item: stamped,
+                        fileName: fileName,
+                        day: finalDay,
+                        captured: captured,
+                        route: source.route,
+                        camera: stamped.camera
+                    )
+                    if let thumb = self.thumbnails[item.id] {
+                        _ = try? await self.library.saveThumbnail(thumb, for: item, day: finalDay)
+                    }
+
+                    savedCount += 1
+                    totalBytes += bytes
+                    let lookLabel = exif.map { ShotLook($0).label } ?? "—"
+                    self.log("Saved \(item.name) (\(bytes / 1024) KB · \(lookLabel))")
+
+                    if self.autoSaveToPhotos && (item.kind == .jpeg || item.kind == .heif || item.kind == .movie) {
+                        try? await self.saveToPhotosLibrary(url: finalURL, kind: item.kind)
+                    }
+
+                    self.downloadProgress = Double(idx + 1) / Double(totalCount)
+                } catch is CancellationError {
+                    break
+                } catch {
+                    self.lastError = "\(item.name): \(error)"
+                    self.log("Failed \(item.name): \(error)")
+                }
+            }
+
+            self.statusMessage = savedCount > 0
+                ? "Imported \(savedCount) file\(savedCount == 1 ? "" : "s") (\(ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)))"
+                : "Up to date (all selected files already imported)"
+            self.selectedItemIDs.removeAll()
+            self.reloadLibrary()
+        }
+    }
+
+    // MARK: - Folder (SD Card / Files) & Apple Photos Batch Import
+
+    func importFromFolder(_ folderURL: URL) {
+        cancelActiveOperation()
+        isImporting = true
+        lastError = nil
+        downloadProgress = 0
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            let accessed = folderURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { folderURL.stopAccessingSecurityScopedResource() }
+                self.isImporting = false
+                self.currentFileLabel = nil
+            }
+
+            let source = FolderSource(root: folderURL)
+            let opts = ImportOptions(
+                since: nil,
+                thumbnails: true,
+                includeRAW: self.includeRAW,
+                includeHEIF: true,
+                includeMovies: self.includeMovies,
+                includeUndated: true,
+                last: self.lastCountLimit
+            )
+            await self.runImporter(source: source, options: opts)
+        }
+    }
+
+    func importFromPhotosLibrary(cameraModel: String) {
+        cancelActiveOperation()
+        isImporting = true
+        lastError = nil
+        downloadProgress = 0
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isImporting = false
+                self.currentFileLabel = nil
+            }
+            let modelToken = CameraAssetCatalog.modelTitle(forCameraNamed: cameraModel)
+                .replacingOccurrences(of: " ", with: "")
+            let source = PhotoLibrarySource(model: modelToken.isEmpty ? "X100VI" : modelToken) { msg in
+                Task { @MainActor [weak self] in self?.log(msg) }
+            }
+            let opts = ImportOptions(
+                since: nil,
+                thumbnails: true,
+                includeRAW: self.includeRAW,
+                includeHEIF: true,
+                includeMovies: false,
+                includeUndated: true,
+                last: self.lastCountLimit
+            )
+            await self.runImporter(source: source, options: opts)
+        }
+    }
+
+    private func runImporter(source: any PhotoSource, options: ImportOptions) async {
+        do {
+            let summary = try await PhotoImporter.run(source: source, library: library, options: options) { event in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    switch event {
+                    case .note(let s):
+                        self.statusMessage = s
+                        self.log(s)
+                    case .listed(let total):
+                        self.statusMessage = "Found \(total) candidate files…"
+                    case .planned(let plan):
+                        self.statusMessage = "Importing \(plan.toFetch) new (\(plan.already) already here)…"
+                    case .downloading(let item, let idx, let of):
+                        self.currentFileLabel = "\(item.name) (\(idx)/\(of))"
+                        self.downloadProgress = Double(idx - 1) / Double(max(1, of))
+                    case .saved(let item, let url, let bytes, _):
+                        self.log("Imported \(item.name) (\(bytes / 1024) KB)")
+                        if self.autoSaveToPhotos && (item.kind == .jpeg || item.kind == .heif || item.kind == .movie),
+                           source.route != .photos {
+                            Task { try? await self.saveToPhotosLibrary(url: url, kind: item.kind) }
+                        }
+                    case .failed(let item, let reason):
+                        self.log("Failed \(item.name): \(reason)")
+                    case .skipped, .thumbnail, .progress:
+                        break
+                    }
+                }
+            }
+            lastSummary = summary
+            downloadProgress = 1
+            statusMessage = "Imported \(summary.saved.count) files (\(ByteCountFormatter.string(fromByteCount: Int64(summary.bytes), countStyle: .file)))"
+            reloadLibrary()
+        } catch is CancellationError {
+            statusMessage = "Cancelled"
+        } catch {
+            lastError = "\(error)"
+            statusMessage = nil
+            log("Import failed: \(error)")
+        }
+    }
+
+    // MARK: - Disconnect & Cleanup
+
+    func disconnectCamera() {
+        cancelActiveOperation()
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
+
+        let wifiCam = activeWifiCamera
+        let usbSrc = activeUSBSource
+        let ssid = activeJoinedSSID
+        activeWifiCamera = nil
+        activeUSBSource = nil
+        activeJoinedSSID = nil
+
+        remoteItems = []
+        thumbnails = [:]
+        selectedItemIDs = []
+        cameraPrompt = nil
+        wifiPhase = .idle
+        statusMessage = nil
+
+        Task {
+            await wifiCam?.close()
+            await usbSrc?.close()
+            if let ssid {
+                HotspotWifiJoiner.leave(ssid)
+            }
+        }
+    }
+
+    func cancelActiveOperation() {
+        activeTask?.cancel()
+        activeTask = nil
+    }
+
+    // MARK: - Local Library & Photos Export
+
+    func reloadLibrary() {
+        isLoadingLibrary = true
+        let root = Self.libraryRoot
+        Task.detached(priority: .utility) {
+            let groups = Self.scanLocalLibrary(at: root)
+            await MainActor.run { [weak self] in
+                self?.importedDays = groups
+                self?.isLoadingLibrary = false
+            }
+        }
+    }
+
+    func saveToPhotosLibrary(url: URL, kind: ImportFileKind) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw ImportError.notAuthorized("Allow Koma to save photos in Settings › Privacy › Photos.")
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            if kind == .movie {
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            } else {
+                PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
+            }
+        }
+    }
+
+    func deleteImportedPhoto(_ photo: ImportedPhoto) {
+        try? FileManager.default.removeItem(at: photo.url)
+        if let thumb = photo.thumbnailURL {
+            try? FileManager.default.removeItem(at: thumb)
+        }
+        reloadLibrary()
+    }
+
+    // MARK: - Helpers
+
+    private var currentCameraSource: (any PhotoSource)? {
+        if let activeWifiCamera { return activeWifiCamera }
+        if let activeUSBSource { return activeUSBSource }
+        return nil
+    }
+
+    private func startWifiKeepAlive() {
+        keepAliveTask?.cancel()
+        keepAliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled, let cam = self?.activeWifiCamera else { return }
+                _ = await cam.keepAlive(idle: .seconds(3))
+            }
+        }
+    }
+
+    private func log(_ msg: String) {
+        print("📸 \(msg)")
+        onLog?(msg)
+    }
+
+    nonisolated static func readHeadEXIF(url: URL) -> ExifInfo? {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        guard let head = try? h.read(upToCount: 65_536) else { return nil }
+        if let range = ExifReader.rafEmbeddedJPEG(head) {
+            try? h.seek(toOffset: UInt64(range.lowerBound))
+            guard let jpeg = try? h.read(upToCount: min(65_536, range.count)) else { return nil }
+            return ExifReader.read(jpeg)
+        }
+        return ExifReader.read(head)
+    }
+
+    nonisolated private static func scanLocalLibrary(at root: URL) -> [ImportedDayGroup] {
+        let fm = FileManager.default
+        guard let dayDirs = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        var groups: [ImportedDayGroup] = []
+        for dir in dayDirs {
+            guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            let day = dir.lastPathComponent
+            if day == "Backups" || day == "Renders" { continue }
+
+            let manifestURL = dir.appendingPathComponent("manifest.json")
+            let manifest = (try? Data(contentsOf: manifestURL))
+                .flatMap { try? JSONDecoder().decode(ImportManifest.self, from: $0) }
+            let entryByFile = Dictionary(
+                uniqueKeysWithValues: (manifest?.files ?? []).map { ($0.file, $0) }
+            )
+
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            var photos: [ImportedPhoto] = []
+            for file in files {
+                let name = file.lastPathComponent
+                let kind = ImportFileKind(filename: name)
+                guard kind != .other else { continue }
+                let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let entry = entryByFile[name]
+                let thumbCandidate = dir.appendingPathComponent(".thumbs/\(name).jpg")
+                let thumbURL = fm.fileExists(atPath: thumbCandidate.path) ? thumbCandidate : nil
+                let exif = (kind == .jpeg || kind == .raw) ? readHeadEXIF(url: file) : nil
+                let look = exif.map(ShotLook.init) ?? .notRecorded
+
+                photos.append(ImportedPhoto(
+                    id: file.path,
+                    url: file,
+                    thumbnailURL: thumbURL,
+                    fileName: name,
+                    day: day,
+                    kind: kind,
+                    fileSize: size,
+                    cameraModel: exif?.model ?? entry?.camera,
+                    route: entry?.route,
+                    exif: exif,
+                    look: look
+                ))
+            }
+
+            if !photos.isEmpty {
+                photos.sort { $0.fileName > $1.fileName }
+                groups.append(ImportedDayGroup(day: day, photos: photos))
+            }
+        }
+        groups.sort { $0.day > $1.day }
+        return groups
+    }
+}
