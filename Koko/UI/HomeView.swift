@@ -69,10 +69,7 @@ struct HomeView: View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 if let paired {
-                    Text(paired.brand.namePrefix)
-                        .font(.system(size: 11, weight: .bold))
-                        .tracking(1.6)
-                        .foregroundStyle(.secondary)
+                    BrandWordmarkView(brand: paired.brand, size: 11, coloredAccent: true)
 
                     Text(CameraAssetCatalog.modelTitle(for: paired))
                         .font(.system(size: 28, weight: .bold))

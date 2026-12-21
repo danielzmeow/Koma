@@ -29,6 +29,11 @@ struct RootView: View {
         )
         .ignoresSafeArea()
         .tint(.primary)
+        .onOpenURL { url in
+            if url.scheme == "koko" {
+                selection = .camera
+            }
+        }
         #if DEBUG
         .preferredColorScheme(debugColorScheme)
         .overlay(alignment: .bottomTrailing) {

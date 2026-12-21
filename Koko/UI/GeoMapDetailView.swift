@@ -3,8 +3,8 @@
 //  Koko
 //
 //  Full-screen interactive map sheet opened by tapping the 1:1 Hero Map on
-//  the Home screen. Supports pan/zoom, map style switching, accuracy overlay,
-//  copying exact WGS-84 coordinates, and hand-off to Apple Maps.
+//  the Home screen. Uses native NavigationStack toolbar chrome, segmented
+//  Picker, MapCameraPosition recentering, and safeAreaInset bottom telemetry.
 //
 
 import CoreLocation
@@ -21,9 +21,9 @@ struct GeoMapDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var styleMode: MapStyleMode = .standard
     @State private var copied = false
-    @State private var recenterToken = UUID()
+    @State private var recenterTrigger = 0
 
-    private enum MapStyleMode: String, CaseIterable, Identifiable {
+    enum MapStyleMode: String, CaseIterable, Identifiable {
         case standard = "Map"
         case hybrid = "Hybrid"
         case imagery = "Satellite"
@@ -32,18 +32,50 @@ struct GeoMapDetailView: View {
     }
 
     var body: some View {
-        ZStack {
+        NavigationStack {
             interactiveMap
                 .ignoresSafeArea()
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    bottomTelemetrySheet
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        if #available(iOS 26.0, *) {
+                            Button(role: .close) {
+                                dismiss()
+                            }
+                        } else {
+                            Button {
+                                dismiss()
+                            } label: {
+                                Label("Close", systemImage: "xmark")
+                            }
+                        }
+                    }
 
-            VStack {
-                topControls
-                Spacer()
-                bottomTelemetrySheet
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 16)
+                    ToolbarItem(placement: .principal) {
+                        Picker("Map Style", selection: $styleMode.animation(.easeInOut(duration: 0.2))) {
+                            ForEach(MapStyleMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            recenterTrigger += 1
+                        } label: {
+                            Label("Recenter", systemImage: "location.fill")
+                        }
+                    }
+                }
         }
     }
 
@@ -51,101 +83,20 @@ struct GeoMapDetailView: View {
 
     @ViewBuilder
     private var interactiveMap: some View {
-        let region = MKCoordinateRegion(
-            center: location.coordinate,
-            span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005)
-        )
         if #available(iOS 17.0, *) {
-            Map(initialPosition: .region(region)) {
-                if location.horizontalAccuracy > 0 {
-                    MapCircle(center: location.coordinate, radius: location.horizontalAccuracy)
-                        .foregroundStyle((isLive ? Color.kokoActive : Color.secondary).opacity(0.14))
-                        .stroke((isLive ? Color.kokoActive : Color.secondary).opacity(0.45), lineWidth: 1)
-                }
-
-                Annotation(cameraName ?? "Koko", coordinate: location.coordinate) {
-                    ZStack {
-                        Circle()
-                            .fill((isLive ? Color.kokoActive : Color.secondary).opacity(0.24))
-                            .frame(width: 38, height: 38)
-                        Circle()
-                            .fill(isLive ? Color.kokoActive : Color.secondary)
-                            .frame(width: 14, height: 14)
-                            .overlay(Circle().strokeBorder(.white, lineWidth: 2.5))
-                            .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
-                    }
-                }
-            }
-            .mapStyle(resolvedMapStyle)
-            .id(recenterToken)
+            InteractiveMapView17(
+                location: location,
+                cameraName: cameraName,
+                isLive: isLive,
+                styleMode: styleMode,
+                recenterTrigger: recenterTrigger
+            )
         } else {
+            let region = MKCoordinateRegion(
+                center: location.coordinate,
+                span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005)
+            )
             Map(coordinateRegion: .constant(region))
-        }
-    }
-
-    @available(iOS 17.0, *)
-    private var resolvedMapStyle: MapStyle {
-        switch styleMode {
-        case .standard:
-            return .standard(elevation: .realistic)
-        case .hybrid:
-            return .hybrid(elevation: .realistic)
-        case .imagery:
-            return .imagery(elevation: .realistic)
-        }
-    }
-
-    // MARK: Floating Top Controls
-
-    private var topControls: some View {
-        HStack(spacing: 10) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 38, height: 38)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(Color.kokoHairline, lineWidth: 0.75))
-            }
-
-            Spacer()
-
-            HStack(spacing: 2) {
-                ForEach(MapStyleMode.allCases) { mode in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            styleMode = mode
-                        }
-                    } label: {
-                        Text(mode.rawValue)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(styleMode == mode ? Color.kokoPrimaryButtonFg : Color.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                styleMode == mode ? AnyShapeStyle(Color.kokoPrimaryButtonBg) : AnyShapeStyle(.clear),
-                                in: Capsule()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.kokoHairline, lineWidth: 0.75))
-
-            Button {
-                recenterToken = UUID()
-            } label: {
-                Image(systemName: "location.fill")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 38, height: 38)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(Color.kokoHairline, lineWidth: 0.75))
-            }
         }
     }
 
@@ -192,40 +143,28 @@ struct GeoMapDetailView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    UIPasteboard.general.string = String(
-                        format: "%.6f, %.6f",
-                        location.coordinate.latitude,
-                        location.coordinate.longitude
-                    )
-                    withAnimation(.easeInOut(duration: 0.2)) { copied = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                        withAnimation(.easeInOut(duration: 0.2)) { copied = false }
-                    }
+                    copyCoordinates()
                 } label: {
                     Label(copied ? "Copied" : "Copy Coords", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Color.kokoSubtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.kokoHairline, lineWidth: 1)
-                        )
+                        .padding(.vertical, 4)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.roundedRectangle(radius: 12))
 
                 Button {
                     openInAppleMaps()
                 } label: {
                     Label("Apple Maps", systemImage: "map.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.kokoPrimaryButtonFg)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Color.kokoPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.vertical, 4)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.roundedRectangle(radius: 12))
+                .tint(Color.kokoPrimaryButtonBg)
+                .foregroundStyle(Color.kokoPrimaryButtonFg)
             }
         }
         .padding(16)
@@ -253,6 +192,19 @@ struct GeoMapDetailView: View {
         .padding(.horizontal, 6)
     }
 
+    private func copyCoordinates() {
+        UIPasteboard.general.string = String(
+            format: "%.6f, %.6f",
+            location.coordinate.latitude,
+            location.coordinate.longitude
+        )
+        withAnimation(.easeInOut(duration: 0.2)) { copied = true }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            withAnimation(.easeInOut(duration: 0.2)) { copied = false }
+        }
+    }
+
     private func openInAppleMaps() {
         let placemark = MKPlacemark(coordinate: location.coordinate)
         let item = MKMapItem(placemark: placemark)
@@ -266,3 +218,101 @@ struct GeoMapDetailView: View {
         String(format: "%.6f°%@", abs(value), value >= 0 ? pos : neg)
     }
 }
+
+// MARK: - iOS 17+ Interactive Map with Smooth Camera Position
+
+@available(iOS 17.0, *)
+private struct InteractiveMapView17: View {
+    let location: CLLocation
+    let cameraName: String?
+    let isLive: Bool
+    let styleMode: GeoMapDetailView.MapStyleMode
+    let recenterTrigger: Int
+
+    @State private var cameraPosition: MapCameraPosition
+
+    init(
+        location: CLLocation,
+        cameraName: String?,
+        isLive: Bool,
+        styleMode: GeoMapDetailView.MapStyleMode,
+        recenterTrigger: Int
+    ) {
+        self.location = location
+        self.cameraName = cameraName
+        self.isLive = isLive
+        self.styleMode = styleMode
+        self.recenterTrigger = recenterTrigger
+        let region = MKCoordinateRegion(
+            center: location.coordinate,
+            span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005)
+        )
+        _cameraPosition = State(initialValue: .region(region))
+    }
+
+    var body: some View {
+        Map(position: $cameraPosition) {
+            if location.horizontalAccuracy > 0 {
+                MapCircle(center: location.coordinate, radius: location.horizontalAccuracy)
+                    .foregroundStyle((isLive ? Color.kokoActive : Color.secondary).opacity(0.14))
+                    .stroke((isLive ? Color.kokoActive : Color.secondary).opacity(0.45), lineWidth: 1)
+            }
+
+            Annotation(cameraName ?? "Koko", coordinate: location.coordinate) {
+                ZStack {
+                    Circle()
+                        .fill((isLive ? Color.kokoActive : Color.secondary).opacity(0.24))
+                        .frame(width: 38, height: 38)
+                    Circle()
+                        .fill(isLive ? Color.kokoActive : Color.secondary)
+                        .frame(width: 14, height: 14)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 2.5))
+                        .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
+                }
+            }
+        }
+        .mapStyle(resolvedMapStyle)
+        .mapControls {
+            MapCompass()
+            MapScaleView()
+        }
+        .onChange(of: recenterTrigger) { _ in
+            let region = MKCoordinateRegion(
+                center: location.coordinate,
+                span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005)
+            )
+            withAnimation(.easeInOut(duration: 0.35)) {
+                cameraPosition = .region(region)
+            }
+        }
+    }
+
+    private var resolvedMapStyle: MapStyle {
+        switch styleMode {
+        case .standard:
+            return .standard(elevation: .realistic)
+        case .hybrid:
+            return .hybrid(elevation: .realistic)
+        case .imagery:
+            return .imagery(elevation: .realistic)
+        }
+    }
+}
+
+#if DEBUG
+@available(iOS 17.0, *)
+#Preview("GeoMapDetail · Live") {
+    GeoMapDetailView(
+        location: CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: 31.20583, longitude: 121.44612),
+            altitude: 14.2,
+            horizontalAccuracy: 12.0,
+            verticalAccuracy: 4.0,
+            timestamp: Date()
+        ),
+        placeName: "Hengshan Rd 880, Xuhui",
+        cameraName: "FUJIFILM X-E5",
+        isLive: true
+    )
+}
+#endif

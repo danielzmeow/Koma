@@ -51,11 +51,22 @@
 			);
 			target = BF6775672FD1238F00A608D3 /* KokoLiveActivityExtension */;
 		};
+		BF6775802FD1239100A608D3 /* Exceptions for "Koko" folder in "KokoLiveActivityExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Activity/GeotagActivityAttributes.swift,
+				Activity/GeotagLiveActivityIntents.swift,
+			);
+			target = BF6775672FD1238F00A608D3 /* KokoLiveActivityExtension */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		BF6775102FD11BD200A608D3 /* Koko */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				BF6775802FD1239100A608D3 /* Exceptions for "Koko" folder in "KokoLiveActivityExtension" target */,
+			);
 			path = Koko;
 			sourceTree = "<group>";
 		};

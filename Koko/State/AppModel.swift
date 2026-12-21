@@ -30,6 +30,12 @@ final class AppModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
 
     private init() {
+        // Wire the Live Activity AppIntent bridge early so background launches
+        // triggered from Lock Screen / Dynamic Island buttons always find a handler.
+        GeotagIntentBridge.toggleHandler = { [weak self] in
+            self?.toggleBackgroundActiveFromIntent()
+        }
+
         // Re-publish child changes so views observing AppModel update too.
         camera.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -47,7 +53,8 @@ final class AppModel: ObservableObject {
         camera.locationProvider = { [weak self] in self?.location.location }
         camera.onLog = { [weak self] line in self?.appendLog(line) }
 
-        // Refresh the Live Activity whenever the camera or location changes.
+        // Refresh the Live Activity whenever camera state, location fix, or
+        // asynchronously reverse-geocoded place name changes.
         camera.objectWillChange
             .sink { [weak self] in Task { @MainActor in self?.refreshLiveActivity() } }
             .store(in: &cancellables)
@@ -55,6 +62,11 @@ final class AppModel: ObservableObject {
             self?.camera.locationUpdated()
             self?.refreshLiveActivity()
         }
+        location.$placeName
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.refreshLiveActivity() }
+            .store(in: &cancellables)
 
         // Location is expensive, so only run it while a camera is actually
         // connected. Reconnection itself is handled by Bluetooth (a preserved
@@ -73,19 +85,33 @@ final class AppModel: ObservableObject {
 
         camera.bootstrap()
 
-        startLiveActivityIfPaired()
+        syncLiveActivityOnLaunch()
     }
 
     func requestLocationPermission() {
         location.requestAuthorization()
     }
 
-    /// Master on/off switch surfaced in Settings.
+    /// Master on/off switch surfaced in Settings and Lock Screen AppIntent.
     var isBackgroundActive: Bool { camera.isActive }
-    func setBackgroundActive(_ active: Bool) {
+    func setBackgroundActive(_ active: Bool, keepLiveActivityWhenPaused: Bool = false) {
         camera.setActive(active)
-        if !active { liveActivity.end() }
-        else { startLiveActivityIfPaired() }
+        if active {
+            startLiveActivityIfPaired()
+        } else if keepLiveActivityWhenPaused, camera.pairedCamera != nil {
+            refreshLiveActivity(force: true)
+        } else {
+            liveActivity.end()
+        }
+    }
+
+    /// Invoked from the Lock Screen / Dynamic Island Pause-Resume AppIntent button.
+    func toggleBackgroundActiveFromIntent() {
+        if camera.isActive {
+            setBackgroundActive(false, keepLiveActivityWhenPaused: true)
+        } else {
+            setBackgroundActive(true)
+        }
     }
 
     // MARK: Pairing surface
@@ -95,7 +121,7 @@ final class AppModel: ObservableObject {
 
     func pair(with discovered: DiscoveredCamera) {
         camera.pair(with: discovered)
-        liveActivity.start(cameraName: discovered.displayName)
+        startLiveActivityIfPaired()
     }
 
     func forgetCamera() {
@@ -105,23 +131,103 @@ final class AppModel: ObservableObject {
 
     // MARK: Live Activity
 
-    private func startLiveActivityIfPaired() {
-        guard let camera = camera.pairedCamera else { return }
-        liveActivity.start(cameraName: camera.displayName)
-        refreshLiveActivity()
+    private func syncLiveActivityOnLaunch() {
+        guard let paired = camera.pairedCamera else { return }
+        if camera.isActive {
+            startLiveActivity(for: paired)
+        } else {
+            // Never spawn a fresh Live Activity on cold launch while paused,
+            // but adopt and update any existing card left on the Lock Screen.
+            adoptLiveActivityIfRunning(for: paired)
+        }
     }
 
-    private func refreshLiveActivity() {
-        guard let paired = camera.pairedCamera else { return }
-        liveActivity.update(
+    private func startLiveActivityIfPaired() {
+        guard camera.isActive, let paired = camera.pairedCamera else { return }
+        startLiveActivity(for: paired)
+    }
+
+    private func startLiveActivity(for paired: PairedCamera) {
+        let coord = liveActivityCoordinate
+        liveActivity.start(
             cameraName: paired.displayName,
-            isConnected: camera.state == .ready,
-            latitude: camera.lastSentCoordinate?.latitude,
-            longitude: camera.lastSentCoordinate?.longitude,
+            brand: Self.activityBrand(for: paired.brand),
+            modelTitle: CameraAssetCatalog.modelTitle(for: paired),
+            status: Self.activityStatus(for: camera.state),
+            latitude: coord?.latitude,
+            longitude: coord?.longitude,
+            altitude: location.location?.altitude,
+            horizontalAccuracy: validAccuracy,
             placeName: location.placeName,
             lastSync: camera.lastSyncDate,
             syncCount: camera.syncCount
         )
+    }
+
+    private func adoptLiveActivityIfRunning(for paired: PairedCamera) {
+        let coord = liveActivityCoordinate
+        liveActivity.adoptIfRunning(
+            cameraName: paired.displayName,
+            brand: Self.activityBrand(for: paired.brand),
+            modelTitle: CameraAssetCatalog.modelTitle(for: paired),
+            status: Self.activityStatus(for: camera.state),
+            latitude: coord?.latitude,
+            longitude: coord?.longitude,
+            altitude: location.location?.altitude,
+            horizontalAccuracy: validAccuracy,
+            placeName: location.placeName,
+            lastSync: camera.lastSyncDate,
+            syncCount: camera.syncCount
+        )
+    }
+
+    private func refreshLiveActivity(force: Bool = false) {
+        guard let paired = camera.pairedCamera else { return }
+        let coord = liveActivityCoordinate
+        liveActivity.update(
+            cameraName: paired.displayName,
+            brand: Self.activityBrand(for: paired.brand),
+            modelTitle: CameraAssetCatalog.modelTitle(for: paired),
+            status: Self.activityStatus(for: camera.state),
+            latitude: coord?.latitude,
+            longitude: coord?.longitude,
+            altitude: location.location?.altitude,
+            horizontalAccuracy: validAccuracy,
+            placeName: location.placeName,
+            lastSync: camera.lastSyncDate,
+            syncCount: camera.syncCount,
+            force: force
+        )
+    }
+
+    private var liveActivityCoordinate: CLLocationCoordinate2D? {
+        camera.lastSentCoordinate ?? location.location?.coordinate
+    }
+
+    private var validAccuracy: Double? {
+        guard let acc = location.location?.horizontalAccuracy, acc > 0 else { return nil }
+        return acc
+    }
+
+    private static func activityBrand(for brand: CameraBrand) -> GeotagActivityBrand {
+        switch brand {
+        case .fujifilm: return .fujifilm
+        case .sony: return .sony
+        case .canon: return .canon
+        }
+    }
+
+    private static func activityStatus(for state: CameraConnectionState) -> GeotagActivityStatus {
+        switch state {
+        case .ready: return .ready
+        case .searching: return .searching
+        case .connecting, .handshaking: return .connecting
+        case .disconnected: return .disconnected
+        case .bluetoothOff: return .bluetoothOff
+        case .unauthorized: return .unauthorized
+        case .paused: return .paused
+        case .noCamera: return .searching
+        }
     }
 
     private func appendLog(_ line: String) {
@@ -283,6 +389,22 @@ extension AppModel {
                 "[18:15:00] Bluetooth powered off",
             ]
         }
+
+        // Keep any running Live Activity in sync with DebugScenario selection.
+        switch scenario {
+        case .unpaired:
+            liveActivity.end()
+        case .live:
+            if let paired = camera.pairedCamera, camera.isActive {
+                startLiveActivity(for: paired)
+            } else {
+                liveActivity.end()
+            }
+        case .ready, .searching, .disconnected, .paused, .bluetoothOff:
+            if let paired = camera.pairedCamera {
+                startLiveActivity(for: paired)
+            }
+        }
     }
 
     func debugTriggerSyncPulse() {
@@ -302,6 +424,7 @@ extension AppModel {
         location.applyDebugLocation(loc, placeName: location.placeName ?? "Hengshan Rd 880, Xuhui")
         camera.debugRecordSync(coordinate: coord)
         appendLog(String(format: "Sent GPS %.6f, %.6f (alt %.0fm)", coord.latitude, coord.longitude, loc.altitude))
+        refreshLiveActivity(force: true)
     }
 
     func debugToggleLocationAuth() {

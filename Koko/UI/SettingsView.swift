@@ -26,7 +26,14 @@ struct SettingsView: View {
                     Toggle("Koko Active", isOn: $backgroundActive)
                         .tint(.green)
                         .onChange(of: backgroundActive) { value in
-                            model.setBackgroundActive(value)
+                            if model.isBackgroundActive != value {
+                                model.setBackgroundActive(value)
+                            }
+                        }
+                        .onChange(of: model.isBackgroundActive) { value in
+                            if backgroundActive != value {
+                                backgroundActive = value
+                            }
                         }
                 } header: {
                     Text("Status")

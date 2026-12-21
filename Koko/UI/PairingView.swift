@@ -232,10 +232,7 @@ struct PairingView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(camera.brand.namePrefix)
-                        .font(.system(size: 11, weight: .bold))
-                        .tracking(1.2)
-                        .foregroundStyle(.secondary)
+                    BrandWordmarkView(brand: camera.brand, size: 13.5, coloredAccent: true)
                         .fixedSize()
 
                     Text(modelTitle)
