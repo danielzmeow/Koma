@@ -106,8 +106,10 @@ struct CameraHardwareVisual: View {
             frontDetails
                 .frame(width: 168, height: 94)
 
+            // Multi-layered optical prime lens (offset to the right when viewed from front,
+            // leaving room for the ergonomic front grip on the left)
             opticalPrimeLens
-                .offset(x: 8, y: 6)
+                .offset(x: -10, y: 6)
         }
     }
 
@@ -204,18 +206,43 @@ struct CameraHardwareVisual: View {
                 endPoint: .bottomTrailing
             )
 
+            // Sculpted ergonomic front handgrip contour (ends up on the left when flipped to front view)
             HStack {
                 Spacer()
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(0.0),
-                        Color.white.opacity(0.08),
-                        Color.black.opacity(0.28),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(width: 30)
+                ZStack(alignment: .leading) {
+                    // Molded grip body extending from seam to baseplate
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.22, green: 0.225, blue: 0.245),
+                                    Color(red: 0.14, green: 0.145, blue: 0.165),
+                                    Color(red: 0.08, green: 0.085, blue: 0.10),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: 24, height: 61)
+                        .overlay(
+                            // Crisp highlight ridge along the grip crest
+                            HStack(spacing: 0) {
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.14))
+                                    .frame(width: 1.5)
+                                    .padding(.leading, 4)
+                                Spacer()
+                            }
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.black.opacity(0.42), lineWidth: 0.75)
+                        )
+                        .shadow(color: Color.black.opacity(0.45), radius: 3, x: -2, y: 0)
+                }
+                .padding(.top, 26)
+                .padding(.bottom, 6)
+                .padding(.trailing, 3)
             }
 
             VStack(spacing: 0) {
@@ -304,14 +331,15 @@ struct CameraHardwareVisual: View {
 
             Spacer()
 
+            // Front lens release button sits on the grip side of the lens
             HStack {
-                Circle()
-                    .fill(Color(white: 0.65))
-                    .frame(width: 6, height: 6)
-                    .overlay(Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 0.6))
-                    .padding(.leading, 22)
-                    .padding(.bottom, 16)
                 Spacer()
+                Circle()
+                    .fill(Color(white: 0.68))
+                    .frame(width: 5.5, height: 5.5)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 0.6))
+                    .padding(.trailing, 36)
+                    .padding(.bottom, 16)
             }
         }
     }
