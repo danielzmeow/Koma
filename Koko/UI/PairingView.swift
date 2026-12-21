@@ -13,11 +13,11 @@ import SwiftUI
 struct PairingView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedGuideBrand: CameraBrand = .fujifilm
     @State private var pulseA = false
     @State private var pulseB = false
-    @State private var orbitAngle: Double = 0
     @State private var dialAngle: Double = 0
     @State private var cameraFloat = false
 
@@ -67,9 +67,6 @@ struct PairingView: View {
                 pulseB = true
             }
         }
-        withAnimation(.linear(duration: 8).repeatForever(autoreverses: false)) {
-            orbitAngle = 360
-        }
         withAnimation(.linear(duration: 32).repeatForever(autoreverses: false)) {
             dialAngle = 360
         }
@@ -114,33 +111,10 @@ struct PairingView: View {
                     .frame(width: 146, height: 146)
                     .rotationEffect(.degrees(dialAngle))
 
-                // Rotating subtle angular radar sweep beam
-                Circle()
-                    .fill(
-                        AngularGradient(
-                            colors: [
-                                radarTint.opacity(0.22),
-                                radarTint.opacity(0.04),
-                                .clear,
-                                .clear,
-                            ],
-                            center: .center
-                        )
-                    )
-                    .frame(width: 138, height: 138)
-                    .rotationEffect(.degrees(orbitAngle))
-
-                // Inner precision orbit ring + glowing orbiting signal beacon
+                // Inner precision orbit ring
                 Circle()
                     .strokeBorder(Color.kokoHairline, lineWidth: 1)
                     .frame(width: 138, height: 138)
-
-                Circle()
-                    .fill(radarTint)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: radarTint.opacity(0.85), radius: 5)
-                    .offset(y: -69)
-                    .rotationEffect(.degrees(orbitAngle))
 
                 // Floating tactile camera centerpiece (shows pentaprism or rangefinder based on first discovered body)
                 CameraHardwareVisual(
@@ -221,11 +195,28 @@ struct PairingView: View {
         return HStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.kokoSubtleFill)
+                    .fill(
+                        colorScheme == .dark
+                            ? AnyShapeStyle(
+                                RadialGradient(
+                                    colors: [
+                                        Color.white.opacity(0.20),
+                                        Color.white.opacity(0.08),
+                                    ],
+                                    center: .center,
+                                    startRadius: 4,
+                                    endRadius: 34
+                                )
+                            )
+                            : AnyShapeStyle(Color.kokoSubtleFill)
+                    )
                     .frame(width: 60, height: 48)
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.kokoHairline, lineWidth: 0.75)
+                            .strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(0.16) : Color.kokoHairline,
+                                lineWidth: 0.75
+                            )
                     )
 
                 CameraHardwareVisual(
@@ -239,17 +230,19 @@ struct PairingView: View {
                 )
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text(camera.brand.namePrefix)
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(1.1)
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(1.2)
                         .foregroundStyle(.secondary)
+                        .fixedSize()
 
                     Text(modelTitle)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
 
                 HStack(spacing: 5) {
