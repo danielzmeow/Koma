@@ -3,7 +3,8 @@
 //  Koko
 //
 //  Scans for nearby supported cameras and lets the user pair one.
-//  Features a live sonar scanning header, brand-aware device cards with
+//  Features a rich animated optical-compass radar showcase, concentric-radius
+//  camera cards with model-matched rangefinder / pentaprism hardware visuals,
 //  4-bar RSSI signal meters, and per-brand pairing instructions.
 //
 
@@ -14,9 +15,14 @@ struct PairingView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedGuideBrand: CameraBrand = .fujifilm
-    @State private var radarPulse = false
+    @State private var pulseA = false
+    @State private var pulseB = false
+    @State private var orbitAngle: Double = 0
+    @State private var dialAngle: Double = 0
+    @State private var cameraFloat = false
 
     private var cameras: [DiscoveredCamera] { model.camera.discoveredCameras }
+    private var radarTint: Color { cameras.isEmpty ? .kokoWaiting : .kokoActive }
 
     var body: some View {
         NavigationStack {
@@ -24,13 +30,13 @@ struct PairingView: View {
                 KokoBackground()
 
                 ScrollView {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 22) {
                         radarHeader
                         discoveredSection
                         pairingGuideCard
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 12)
+                    .padding(.top, 8)
                     .padding(.bottom, 32)
                 }
             }
@@ -43,9 +49,7 @@ struct PairingView: View {
             }
             .onAppear {
                 model.beginPairing()
-                withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
-                    radarPulse = true
-                }
+                startRadarAnimations()
             }
             .onDisappear { model.endPairing() }
             .onChange(of: model.camera.pairedCamera) { newValue in
@@ -54,48 +58,120 @@ struct PairingView: View {
         }
     }
 
-    // MARK: Radar Scanning Header
+    private func startRadarAnimations() {
+        withAnimation(.easeOut(duration: 2.6).repeatForever(autoreverses: false)) {
+            pulseA = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
+            withAnimation(.easeOut(duration: 2.6).repeatForever(autoreverses: false)) {
+                pulseB = true
+            }
+        }
+        withAnimation(.linear(duration: 8).repeatForever(autoreverses: false)) {
+            orbitAngle = 360
+        }
+        withAnimation(.linear(duration: 32).repeatForever(autoreverses: false)) {
+            dialAngle = 360
+        }
+        withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) {
+            cameraFloat = true
+        }
+    }
+
+    // MARK: Rich Optical-Compass Radar Header
 
     private var radarHeader: some View {
         VStack(spacing: 14) {
             ZStack {
-                // Expanding sonar ring behind the tactile camera
-                Circle()
-                    .strokeBorder(Color.kokoActive.opacity(radarPulse ? 0.0 : 0.34), lineWidth: 1.5)
-                    .frame(width: radarPulse ? 156 : 74, height: radarPulse ? 156 : 74)
+                // Soft luminous studio backdrop
+                RadialGradient(
+                    colors: [
+                        radarTint.opacity(0.18),
+                        radarTint.opacity(0.05),
+                        .clear,
+                    ],
+                    center: .center,
+                    startRadius: 14,
+                    endRadius: 96
+                )
+                .frame(width: 196, height: 196)
 
+                // Dual staggered sonar pulse rings
+                Circle()
+                    .strokeBorder(radarTint.opacity(pulseA ? 0.0 : 0.42), lineWidth: 1.5)
+                    .frame(width: pulseA ? 184 : 76, height: pulseA ? 184 : 76)
+
+                Circle()
+                    .strokeBorder(radarTint.opacity(pulseB ? 0.0 : 0.34), lineWidth: 1.25)
+                    .frame(width: pulseB ? 184 : 76, height: pulseB ? 184 : 76)
+
+                // Rotating precision optical degree-tick ring
+                Circle()
+                    .stroke(
+                        Color.primary.opacity(0.14),
+                        style: StrokeStyle(lineWidth: 2.5, dash: [1.2, 6.2])
+                    )
+                    .frame(width: 146, height: 146)
+                    .rotationEffect(.degrees(dialAngle))
+
+                // Rotating subtle angular radar sweep beam
+                Circle()
+                    .fill(
+                        AngularGradient(
+                            colors: [
+                                radarTint.opacity(0.22),
+                                radarTint.opacity(0.04),
+                                .clear,
+                                .clear,
+                            ],
+                            center: .center
+                        )
+                    )
+                    .frame(width: 138, height: 138)
+                    .rotationEffect(.degrees(orbitAngle))
+
+                // Inner precision orbit ring + glowing orbiting signal beacon
                 Circle()
                     .strokeBorder(Color.kokoHairline, lineWidth: 1)
-                    .frame(width: 118, height: 118)
+                    .frame(width: 138, height: 138)
 
+                Circle()
+                    .fill(radarTint)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: radarTint.opacity(0.85), radius: 5)
+                    .offset(y: -69)
+                    .rotationEffect(.degrees(orbitAngle))
+
+                // Floating tactile camera centerpiece (shows pentaprism or rangefinder based on first discovered body)
                 CameraHardwareVisual(
-                    accentTint: cameras.isEmpty ? .kokoWaiting : .kokoActive,
+                    style: cameras.first.map { CameraAssetCatalog.bodyStyle(for: $0) } ?? .rangefinder,
+                    brand: cameras.first?.brand ?? .fujifilm,
+                    accentTint: radarTint,
                     isLive: !cameras.isEmpty,
                     isInactive: false,
-                    scale: 0.64,
+                    scale: 0.66,
                     showShadow: true
                 )
-
-                // Floating Bluetooth discovery badge anchored on top-right of the camera
-                ZStack {
-                    Circle()
-                        .fill(Color.kokoSurface)
-                        .frame(width: 28, height: 28)
-                        .overlay(Circle().strokeBorder(Color.kokoHairline, lineWidth: 1))
-                        .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
-                    BluetoothGlyph(size: 12)
-                        .foregroundStyle(cameras.isEmpty ? Color.kokoWaiting : Color.kokoActive)
-                }
-                .offset(x: 48, y: -30)
+                .offset(y: cameraFloat ? -3 : 3)
             }
-            .frame(height: 132)
+            .frame(height: 176)
 
-            Text(cameras.isEmpty ? "Searching Nearby…" : "\(cameras.count) Nearby")
-                .font(.headline)
-                .foregroundStyle(.primary)
+            // Crisp status + Bluetooth scanning pill below the camera (never overlapping the EVF)
+            HStack(spacing: 8) {
+                BluetoothGlyph(size: 11)
+                    .foregroundStyle(radarTint)
+                Text(cameras.isEmpty ? "Searching Nearby…" : "\(cameras.count) Nearby")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.kokoSurface, in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(radarTint.opacity(0.32), lineWidth: 1)
+            )
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
     }
 
     // MARK: Discovered Cameras List
@@ -111,7 +187,7 @@ struct PairingView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 18)
-            .kokoCard(cornerRadius: 18, padding: 14)
+            .kokoCard(cornerRadius: 22, padding: 14)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Nearby Cameras")
@@ -133,52 +209,60 @@ struct PairingView: View {
         }
     }
 
+    /// Concentric-radius camera row: outer radius 22 − 10pt padding = inner radius 12.
     private func discoveredCameraRow(_ camera: DiscoveredCamera) -> some View {
-        HStack(spacing: 14) {
+        let bodyStyle = CameraAssetCatalog.bodyStyle(for: camera)
+        let modelTitle = CameraAssetCatalog.modelTitle(for: PairedCamera(
+            identifier: camera.id,
+            name: camera.name,
+            brand: camera.brand
+        ))
+
+        return HStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Color.kokoSubtleFill)
-                    .frame(width: 56, height: 44)
+                    .frame(width: 60, height: 48)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(Color.kokoHairline, lineWidth: 0.75)
                     )
+
                 CameraHardwareVisual(
+                    style: bodyStyle,
+                    brand: camera.brand,
                     accentTint: .kokoActive,
                     isLive: true,
                     isInactive: false,
-                    scale: 0.25,
+                    scale: 0.27,
                     showShadow: false
                 )
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(camera.displayName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
                 HStack(spacing: 6) {
-                    Text(camera.brand.displayName)
-                        .font(.caption)
+                    Text(camera.brand.namePrefix)
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(1.1)
                         .foregroundStyle(.secondary)
 
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                    Text(modelTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
 
-                    HStack(spacing: 4) {
-                        BluetoothGlyph(size: 9.5)
-                            .foregroundStyle(.secondary)
-                        if camera.brand == .fujifilm && camera.fujifilmVariant != .basic {
-                            Image(systemName: "lock.shield.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color.kokoActive)
-                        }
-                        Text(protocolLabel(for: camera))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    BluetoothGlyph(size: 9.5)
+                        .foregroundStyle(.secondary)
+                    if camera.brand == .fujifilm && camera.fujifilmVariant != .basic {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.kokoActive)
                     }
+                    Text(protocolLabel(for: camera))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -192,11 +276,12 @@ struct PairingView: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .background(Color.kokoSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.leading, 10)
+        .padding(.trailing, 14)
+        .padding(.vertical, 10)
+        .background(Color.kokoSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Color.kokoHairline, lineWidth: 1)
         )
     }
@@ -223,7 +308,6 @@ struct PairingView: View {
                 Spacer()
             }
 
-            // Brand switcher pills
             HStack(spacing: 6) {
                 ForEach(CameraBrand.allCases) { brand in
                     Button {
@@ -240,7 +324,7 @@ struct PairingView: View {
                                 selectedGuideBrand == brand
                                     ? AnyShapeStyle(Color.kokoPrimaryButtonBg)
                                     : AnyShapeStyle(Color.kokoSubtleFill),
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                             )
                     }
                     .buttonStyle(.plain)
@@ -263,7 +347,7 @@ struct PairingView: View {
                 }
             }
         }
-        .kokoCard(cornerRadius: 20, padding: 16)
+        .kokoCard(cornerRadius: 22, padding: 16)
     }
 
     private func guideSteps(for brand: CameraBrand) -> [String] {
