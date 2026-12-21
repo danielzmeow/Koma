@@ -37,10 +37,10 @@ struct CameraModelStageView: View {
                 if let url = CameraAssetCatalog.usdzURL(for: camera) {
                     USDZSceneView(url: url)
                 } else {
-                    CameraHardwareFallbackView(
-                        camera: camera,
-                        state: state,
-                        accentTint: accentTint
+                    CameraHardwareVisual(
+                        accentTint: accentTint,
+                        isLive: state == .ready,
+                        isInactive: state == .paused || state == .disconnected
                     )
                 }
             } else {
@@ -168,30 +168,31 @@ private struct UnpairedLensStage: View {
 
 // MARK: - High-Craft Metallic Fallback Camera Illustration
 
-private struct CameraHardwareFallbackView: View {
-    let camera: PairedCamera
-    let state: CameraConnectionState
-    let accentTint: Color
-
-    private var isInactive: Bool {
-        state == .paused || state == .disconnected
-    }
+struct CameraHardwareVisual: View {
+    var accentTint: Color = .kokoActive
+    var isLive: Bool = true
+    var isInactive: Bool = false
+    var scale: CGFloat = 0.92
+    var showShadow: Bool = true
 
     var body: some View {
         ZStack {
-            // Grounded studio contact shadow
-            Ellipse()
-                .fill(Color.black.opacity(0.28))
-                .frame(width: 158, height: 14)
-                .blur(radius: 8)
-                .offset(y: 48)
+            if showShadow {
+                // Grounded studio contact shadow
+                Ellipse()
+                    .fill(Color.black.opacity(0.28))
+                    .frame(width: 158 * scale, height: 14 * scale)
+                    .blur(radius: 8 * scale)
+                    .offset(y: 52 * scale)
+            }
 
             cameraBody
-                .scaleEffect(0.92)
+                .scaleEffect(scale)
                 .opacity(isInactive ? 0.72 : 1.0)
                 .saturation(isInactive ? 0.65 : 1.0)
-                .animation(.easeInOut(duration: 0.25), value: state)
+                .animation(.easeInOut(duration: 0.25), value: isInactive)
         }
+        .frame(width: 178 * scale, height: 112 * scale)
     }
 
     private var cameraBody: some View {
@@ -404,7 +405,7 @@ private struct CameraHardwareFallbackView: View {
                     .fill(accentTint)
                     .frame(width: 5.5, height: 5.5)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 0.6))
-                    .shadow(color: accentTint.opacity(state == .ready ? 0.9 : 0.25), radius: 4)
+                    .shadow(color: accentTint.opacity(isLive ? 0.9 : 0.25), radius: 4)
                     .padding(.trailing, 18)
             }
             .padding(.top, 6)
@@ -493,7 +494,7 @@ private struct CameraHardwareFallbackView: View {
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    (state == .ready ? Color.kokoActive : Color.cyan).opacity(0.28),
+                                    (isLive ? Color.kokoActive : Color.cyan).opacity(0.28),
                                     .clear,
                                     Color.purple.opacity(0.22),
                                 ],

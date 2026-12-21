@@ -57,34 +57,45 @@ struct PairingView: View {
     // MARK: Radar Scanning Header
 
     private var radarHeader: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             ZStack {
-                // Expanding sonar ring
+                // Expanding sonar ring behind the tactile camera
                 Circle()
-                    .strokeBorder(Color.kokoActive.opacity(radarPulse ? 0.0 : 0.35), lineWidth: 1.5)
-                    .frame(width: radarPulse ? 112 : 48, height: radarPulse ? 112 : 48)
+                    .strokeBorder(Color.kokoActive.opacity(radarPulse ? 0.0 : 0.34), lineWidth: 1.5)
+                    .frame(width: radarPulse ? 156 : 74, height: radarPulse ? 156 : 74)
 
                 Circle()
                     .strokeBorder(Color.kokoHairline, lineWidth: 1)
-                    .frame(width: 82, height: 82)
+                    .frame(width: 118, height: 118)
 
-                Circle()
-                    .fill(Color.kokoSurface)
-                    .frame(width: 52, height: 52)
-                    .overlay(Circle().strokeBorder(Color.kokoHairline, lineWidth: 1))
-                    .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
+                CameraHardwareVisual(
+                    accentTint: cameras.isEmpty ? .kokoWaiting : .kokoActive,
+                    isLive: !cameras.isEmpty,
+                    isInactive: false,
+                    scale: 0.64,
+                    showShadow: true
+                )
 
-                BluetoothGlyph(size: 18)
-                    .foregroundStyle(.primary)
+                // Floating Bluetooth discovery badge anchored on top-right of the camera
+                ZStack {
+                    Circle()
+                        .fill(Color.kokoSurface)
+                        .frame(width: 28, height: 28)
+                        .overlay(Circle().strokeBorder(Color.kokoHairline, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                    BluetoothGlyph(size: 12)
+                        .foregroundStyle(cameras.isEmpty ? Color.kokoWaiting : Color.kokoActive)
+                }
+                .offset(x: 48, y: -30)
             }
-            .frame(height: 112)
+            .frame(height: 132)
 
             Text(cameras.isEmpty ? "Searching Nearby…" : "\(cameras.count) Nearby")
                 .font(.headline)
                 .foregroundStyle(.primary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
     }
 
     // MARK: Discovered Cameras List
@@ -125,16 +136,20 @@ struct PairingView: View {
     private func discoveredCameraRow(_ camera: DiscoveredCamera) -> some View {
         HStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(Color.kokoSubtleFill)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 56, height: 44)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
                             .strokeBorder(Color.kokoHairline, lineWidth: 0.75)
                     )
-                Image(systemName: camera.brand.symbolName)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.primary)
+                CameraHardwareVisual(
+                    accentTint: .kokoActive,
+                    isLive: true,
+                    isInactive: false,
+                    scale: 0.25,
+                    showShadow: false
+                )
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -152,7 +167,9 @@ struct PairingView: View {
                         .font(.caption)
                         .foregroundStyle(.tertiary)
 
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
+                        BluetoothGlyph(size: 9.5)
+                            .foregroundStyle(.secondary)
                         if camera.brand == .fujifilm && camera.fujifilmVariant != .basic {
                             Image(systemName: "lock.shield.fill")
                                 .font(.system(size: 10))
