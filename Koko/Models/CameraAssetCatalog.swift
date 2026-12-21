@@ -9,6 +9,15 @@
 
 import Foundation
 
+/// Physical silhouette family used for the fallback hardware illustration
+/// when a model-specific `.usdz` is not bundled yet.
+enum CameraBodyStyle: Equatable, Sendable {
+    /// Flat-top rangefinder style (e.g. Fujifilm X-E5, X100V, Sony α7C, ZV-1F).
+    case rangefinder
+    /// Centered EVF pentaprism hump ("军舰头", e.g. Sony α7 IV, Canon EOS R6 II, Fujifilm X-T5 / X-S20).
+    case pentaprism
+}
+
 enum CameraAssetCatalog {
     /// Returns the best matching bundled `.usdz` URL for a paired camera,
     /// or `nil` when no 3D asset is bundled for this model/brand yet.
@@ -19,6 +28,39 @@ enum CameraAssetCatalog {
             }
         }
         return nil
+    }
+
+    /// Infer whether a camera body has a flat-top rangefinder silhouette or a
+    /// centered EVF pentaprism hump based on its model name and brand.
+    static func bodyStyle(forCameraNamed name: String, brand: CameraBrand) -> CameraBodyStyle {
+        let upper = name.uppercased()
+        let rangefinderTokens = [
+            "X-E", "XE", "X100", "X-PRO", "XPRO", "X-M", "XM",
+            "7C", "A6", "ILCE-6", "ZV-", "NEX",
+            "EOS M", "POWERSHOT", "G7", "G9", "G5",
+        ]
+        if rangefinderTokens.contains(where: { upper.contains($0) }) {
+            return .rangefinder
+        }
+
+        let pentaprismTokens = [
+            "X-T", "XT", "X-S", "XS", "X-H", "XH", "GFX",
+            "ILCE-7", "ILCE-9", "ILCE-1", "A7", "Α7", "A9", "A1",
+            "EOS R", "EOS 5", "EOS 6", "EOS 90",
+        ]
+        if pentaprismTokens.contains(where: { upper.contains($0) }) {
+            return .pentaprism
+        }
+
+        return brand == .fujifilm ? .rangefinder : .pentaprism
+    }
+
+    static func bodyStyle(for camera: PairedCamera) -> CameraBodyStyle {
+        bodyStyle(forCameraNamed: camera.name, brand: camera.brand)
+    }
+
+    static func bodyStyle(for camera: DiscoveredCamera) -> CameraBodyStyle {
+        bodyStyle(forCameraNamed: camera.name, brand: camera.brand)
     }
 
     /// Ordered lookup keys so dropping e.g. `XE5.usdz`, `X-E5.usdz`,

@@ -3,13 +3,10 @@
 //  Koko
 //
 //  Hero camera showcase stage for the Home screen:
-//   1. Unpaired (`pairedCamera == nil`): minimalist machined optical lens
-//      front-element centerpiece (brand- and model-agnostic).
-//   2. Paired with a bundled `.usdz` (via `CameraAssetCatalog`): interactive
-//      SceneKit 3D showcase with 360° orbit controls.
-//   3. Paired without a bundled `.usdz`: metallic two-tone rangefinder
-//      hardware illustration with anodized top plate, leatherette body,
-//      multi-coated optical prime lens, and live status LED.
+//   - Paired with a bundled `.usdz` (via `CameraAssetCatalog`): loads the
+//     interactive 3D SceneKit showcase with 360° orbit controls.
+//   - Otherwise renders a tactile metallic camera hardware visual matched to
+//     the body silhouette (`rangefinder` flat-top vs `pentaprism` 军舰头).
 //
 
 import SceneKit
@@ -38,6 +35,8 @@ struct CameraModelStageView: View {
                     USDZSceneView(url: url)
                 } else {
                     CameraHardwareVisual(
+                        style: CameraAssetCatalog.bodyStyle(for: camera),
+                        brand: camera.brand,
                         accentTint: accentTint,
                         isLive: state == .ready,
                         isInactive: state == .paused || state == .disconnected
@@ -45,6 +44,8 @@ struct CameraModelStageView: View {
                 }
             } else {
                 CameraHardwareVisual(
+                    style: .rangefinder,
+                    brand: .fujifilm,
                     accentTint: Color(white: 0.55),
                     isLive: false,
                     isInactive: false,
@@ -54,13 +55,15 @@ struct CameraModelStageView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: pairedCamera == nil ? 168 : 144)
+        .frame(height: pairedCamera == nil ? 168 : 148)
     }
 }
 
-// MARK: - High-Craft Metallic Fallback Camera Illustration
+// MARK: - High-Craft Metallic Fallback Camera Visual (Rangefinder & Pentaprism)
 
 struct CameraHardwareVisual: View {
+    var style: CameraBodyStyle = .rangefinder
+    var brand: CameraBrand = .fujifilm
     var accentTint: Color = .kokoActive
     var isLive: Bool = true
     var isInactive: Bool = false
@@ -70,25 +73,34 @@ struct CameraHardwareVisual: View {
     var body: some View {
         ZStack {
             if showShadow {
-                // Grounded studio contact shadow
                 Ellipse()
                     .fill(Color.black.opacity(0.28))
                     .frame(width: 158 * scale, height: 14 * scale)
                     .blur(radius: 8 * scale)
-                    .offset(y: 52 * scale)
+                    .offset(y: (style == .pentaprism ? 56 : 52) * scale)
             }
 
-            cameraBody
-                .scaleEffect(x: -scale, y: scale)
-                .opacity(isInactive ? 0.72 : 1.0)
-                .saturation(isInactive ? 0.65 : 1.0)
-                .animation(.easeInOut(duration: 0.25), value: isInactive)
+            Group {
+                switch style {
+                case .rangefinder:
+                    rangefinderFrontBody
+                case .pentaprism:
+                    pentaprismFrontBody
+                }
+            }
+            .scaleEffect(scale)
+            .opacity(isInactive ? 0.72 : 1.0)
+            .saturation(isInactive ? 0.65 : 1.0)
+            .animation(.easeInOut(duration: 0.25), value: isInactive)
         }
-        .frame(width: 178 * scale, height: 112 * scale)
+        .frame(width: 178 * scale, height: (style == .pentaprism ? 124 : 112) * scale)
     }
 
-    private var cameraBody: some View {
+    // MARK: 1. Flat-Top Rangefinder (Front View: grip + shutter on left, lens offset right, EVF on right)
+
+    private var rangefinderFrontBody: some View {
         ZStack {
+            // Left & right machined metal strap lugs
             HStack {
                 strapLug
                 Spacer()
@@ -97,65 +109,30 @@ struct CameraHardwareVisual: View {
             .frame(width: 178)
             .offset(y: -16)
 
-            topDialsRow
+            // Top mechanical dials (left: exp comp + crimson shutter + shutter speed; center: hot shoe; right: film sim dial)
+            rangefinderTopDials
                 .offset(y: -49)
 
-            chassis
+            // Two-tone anodized silver + matte black leatherette chassis
+            rangefinderChassis
                 .frame(width: 168, height: 94)
 
-            frontDetails
+            // Front details (left status LED + lens release; right rangefinder EVF window)
+            rangefinderFrontDetails
                 .frame(width: 168, height: 94)
 
-            // Multi-layered optical prime lens (offset to the right when viewed from front,
-            // leaving room for the ergonomic front grip on the left)
-            opticalPrimeLens
-                .offset(x: -10, y: 6)
+            // Multi-coated optical prime lens offset right to clear the left ergonomic grip
+            opticalPrimeLens(diameter: 74, mountRingAccent: nil, barrelRedStripe: false)
+                .offset(x: 10, y: 6)
         }
     }
 
-    private var strapLug: some View {
-        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-            .fill(
-                LinearGradient(
-                    colors: [Color(white: 0.86), Color(white: 0.56), Color(white: 0.76)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .frame(width: 6, height: 11)
-            .overlay(
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5)
-            )
-    }
-
-    private var topDialsRow: some View {
+    private var rangefinderTopDials: some View {
         HStack(alignment: .bottom, spacing: 0) {
-            knurledDial(width: 20, height: 6.5)
-                .padding(.leading, 18)
-
-            Spacer()
-
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(white: 0.84), Color(white: 0.62)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 26, height: 4)
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(Color(white: 0.28))
-                    .frame(width: 18, height: 2)
-            }
-
-            Spacer()
-
             HStack(alignment: .bottom, spacing: 5) {
-                knurledDial(width: 19, height: 7)
+                knurledDial(width: 13, height: 5.5, dark: false)
 
+                // Soft-release shutter button with anodized crimson cap
                 VStack(spacing: 0) {
                     Capsule()
                         .fill(Color(red: 0.78, green: 0.16, blue: 0.18))
@@ -165,37 +142,26 @@ struct CameraHardwareVisual: View {
                         .frame(width: 6, height: 3.5)
                 }
 
-                knurledDial(width: 13, height: 5.5)
+                knurledDial(width: 19, height: 7, dark: false)
             }
-            .padding(.trailing, 14)
+            .padding(.leading, 14)
+
+            Spacer()
+
+            hotShoe(dark: false)
+
+            Spacer()
+
+            knurledDial(width: 20, height: 6.5, dark: false)
+                .padding(.trailing, 18)
         }
         .frame(width: 168)
     }
 
-    private func knurledDial(width: CGFloat, height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 2, style: .continuous)
-            .fill(
-                LinearGradient(
-                    colors: [
-                        Color(white: 0.88),
-                        Color(white: 0.64),
-                        Color(white: 0.82),
-                        Color(white: 0.54),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
-            .frame(width: width, height: height)
-            .overlay(
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.22), lineWidth: 0.5)
-            )
-    }
-
-    private var chassis: some View {
+    private var rangefinderChassis: some View {
         let bodyShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
         return ZStack {
+            // Matte vulcanite leatherette body
             LinearGradient(
                 colors: [
                     Color(red: 0.16, green: 0.165, blue: 0.18),
@@ -206,45 +172,16 @@ struct CameraHardwareVisual: View {
                 endPoint: .bottomTrailing
             )
 
-            // Sculpted ergonomic front handgrip contour (ends up on the left when flipped to front view)
+            // Left sculpted ergonomic front handgrip
             HStack {
+                frontHandgrip(width: 24, height: 61, cornerRadius: 6)
+                    .padding(.top, 26)
+                    .padding(.bottom, 6)
+                    .padding(.leading, 3)
                 Spacer()
-                ZStack(alignment: .leading) {
-                    // Molded grip body extending from seam to baseplate
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.22, green: 0.225, blue: 0.245),
-                                    Color(red: 0.14, green: 0.145, blue: 0.165),
-                                    Color(red: 0.08, green: 0.085, blue: 0.10),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: 24, height: 61)
-                        .overlay(
-                            // Crisp highlight ridge along the grip crest
-                            HStack(spacing: 0) {
-                                Rectangle()
-                                    .fill(Color.white.opacity(0.14))
-                                    .frame(width: 1.5)
-                                    .padding(.leading, 4)
-                                Spacer()
-                            }
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(Color.black.opacity(0.42), lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(0.45), radius: 3, x: -2, y: 0)
-                }
-                .padding(.top, 26)
-                .padding(.bottom, 6)
-                .padding(.trailing, 3)
             }
 
+            // Machined anodized silver aluminum top plate & bottom baseplate
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
                     LinearGradient(
@@ -284,15 +221,24 @@ struct CameraHardwareVisual: View {
             }
         }
         .clipShape(bodyShape)
-        .overlay(
-            bodyShape.strokeBorder(Color.black.opacity(0.24), lineWidth: 0.75)
-        )
+        .overlay(bodyShape.strokeBorder(Color.black.opacity(0.24), lineWidth: 0.75))
         .shadow(color: Color.black.opacity(0.22), radius: 12, y: 6)
     }
 
-    private var frontDetails: some View {
+    private var rangefinderFrontDetails: some View {
         VStack {
             HStack(alignment: .center) {
+                // Live connection status LED on left top plate
+                Circle()
+                    .fill(accentTint)
+                    .frame(width: 5.5, height: 5.5)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 0.6))
+                    .shadow(color: accentTint.opacity(isLive ? 0.9 : 0.25), radius: 4)
+                    .padding(.leading, 18)
+
+                Spacer()
+
+                // Rangefinder EVF window on right top plate
                 ZStack {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(
@@ -316,42 +262,342 @@ struct CameraHardwareVisual: View {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .strokeBorder(Color(white: 0.45), lineWidth: 0.8)
                 )
-                .padding(.leading, 14)
-
-                Spacer()
-
-                Circle()
-                    .fill(accentTint)
-                    .frame(width: 5.5, height: 5.5)
-                    .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 0.6))
-                    .shadow(color: accentTint.opacity(isLive ? 0.9 : 0.25), radius: 4)
-                    .padding(.trailing, 18)
+                .padding(.trailing, 14)
             }
             .padding(.top, 6)
 
             Spacer()
 
-            // Front lens release button sits on the grip side of the lens
+            // Lens release button on grip side of lens
             HStack {
-                Spacer()
                 Circle()
                     .fill(Color(white: 0.68))
                     .frame(width: 5.5, height: 5.5)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 0.6))
-                    .padding(.trailing, 36)
+                    .padding(.leading, 36)
+                    .padding(.bottom, 16)
+                Spacer()
+            }
+        }
+    }
+
+    // MARK: 2. Centered EVF Pentaprism ("军舰头", e.g. Sony α7 IV, Canon EOS R6 II, Fujifilm X-T5)
+
+    private var pentaprismFrontBody: some View {
+        let mountAccent: Color? = brand == .sony ? Color(red: 0.88, green: 0.46, blue: 0.14) : nil
+        let canonRedStripe = brand == .canon
+
+        return ZStack {
+            // Left & right pro dark-chrome strap eyelets
+            HStack {
+                strapLug
+                Spacer()
+                strapLug
+            }
+            .frame(width: 178)
+            .offset(y: -12)
+
+            // Iconic centered EVF pentaprism hump ("军舰头") with hot shoe on crown
+            pentaprismCrown
+                .offset(x: 6, y: -49)
+
+            // Shoulder controls (left: shutter button + grip shoulder; right: mode dial + drive dial)
+            pentaprismShoulders
+                .offset(y: -44)
+
+            // Pro matte-black magnesium alloy chassis + deep left handgrip
+            pentaprismChassis
+                .frame(width: 168, height: 92)
+                .offset(y: 4)
+
+            // Front pro details (left status LED, front command wheel, lens release button)
+            pentaprismFrontDetails
+                .frame(width: 168, height: 92)
+                .offset(y: 4)
+
+            // Large-aperture pro lens centered right beneath the pentaprism hump
+            opticalPrimeLens(
+                diameter: 78,
+                mountRingAccent: mountAccent,
+                barrelRedStripe: canonRedStripe
+            )
+            .offset(x: 6, y: 10)
+        }
+    }
+
+    private var pentaprismCrown: some View {
+        ZStack(alignment: .top) {
+            // Chamfered trapezoid EVF pentaprism prism housing
+            PentaprismHumpShape()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.25, green: 0.255, blue: 0.28),
+                            Color(red: 0.15, green: 0.155, blue: 0.175),
+                            Color(red: 0.11, green: 0.115, blue: 0.13),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: 68, height: 24)
+                .overlay(
+                    PentaprismHumpShape()
+                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+                )
+                .overlay(
+                    // Crisp machined crown specular highlight
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(Color.white.opacity(0.24))
+                        .frame(width: 36, height: 1)
+                        .offset(y: -10.5)
+                )
+
+            // Top hot shoe seated right on top of the pentaprism hump
+            hotShoe(dark: true)
+                .offset(y: -4)
+
+            // Subtle machined center crest line / optical logo recess
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(Color.white.opacity(0.14))
+                .frame(width: 16, height: 2)
+                .offset(y: 9)
+        }
+    }
+
+    private var pentaprismShoulders: some View {
+        HStack(alignment: .bottom, spacing: 0) {
+            // Left grip shoulder: angled pro shutter release button
+            VStack(spacing: 0) {
+                Capsule()
+                    .fill(Color(white: 0.78))
+                    .frame(width: 11, height: 3)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(Color(white: 0.28))
+                    .frame(width: 15, height: 4)
+            }
+            .padding(.leading, 12)
+
+            Spacer()
+
+            // Right shoulder: knurled PASM mode dial + secondary control dial
+            HStack(alignment: .bottom, spacing: 5) {
+                knurledDial(width: 18, height: 7.5, dark: true)
+                knurledDial(width: 12, height: 5.5, dark: true)
+            }
+            .padding(.trailing, 12)
+        }
+        .frame(width: 168)
+    }
+
+    private var pentaprismChassis: some View {
+        let bodyShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return ZStack {
+            // Pro matte-black magnesium alloy finish
+            LinearGradient(
+                colors: [
+                    Color(red: 0.19, green: 0.195, blue: 0.215),
+                    Color(red: 0.11, green: 0.115, blue: 0.13),
+                    Color(red: 0.14, green: 0.145, blue: 0.165),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            // Subtle anodized dark-gunmetal top shoulder band
+            VStack(spacing: 0) {
+                ZStack(alignment: .top) {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.24, green: 0.245, blue: 0.27),
+                            Color(red: 0.16, green: 0.165, blue: 0.185),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    Rectangle()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(height: 0.8)
+                }
+                .frame(height: 20)
+
+                Rectangle()
+                    .fill(Color.black.opacity(0.5))
+                    .frame(height: 1)
+
+                Spacer()
+            }
+
+            // Deep sculpted pro handgrip on left side (with recessed front command wheel)
+            HStack {
+                ZStack(alignment: .top) {
+                    frontHandgrip(width: 30, height: 76, cornerRadius: 8)
+
+                    // Recessed front command dial wheel tucked near top of grip
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(white: 0.36), Color(white: 0.18), Color(white: 0.32)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: 14, height: 4.5)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .strokeBorder(Color.black.opacity(0.6), lineWidth: 0.6)
+                        )
+                        .padding(.top, 7)
+
+                    // Subtle Canon/Sony red/accent grip line detail
+                    if brand == .canon {
+                        RoundedRectangle(cornerRadius: 1, style: .continuous)
+                            .fill(Color(red: 0.82, green: 0.14, blue: 0.16))
+                            .frame(width: 16, height: 2)
+                            .padding(.top, 16)
+                    }
+                }
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+                .padding(.leading, 3)
+
+                Spacer()
+            }
+        }
+        .clipShape(bodyShape)
+        .overlay(bodyShape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+        .shadow(color: Color.black.opacity(0.26), radius: 13, y: 6)
+    }
+
+    private var pentaprismFrontDetails: some View {
+        VStack {
+            HStack {
+                // AF assist / live connection status LED tucked beside the left grip
+                Circle()
+                    .fill(accentTint)
+                    .frame(width: 5.5, height: 5.5)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.4), lineWidth: 0.6))
+                    .shadow(color: accentTint.opacity(isLive ? 0.9 : 0.25), radius: 4)
+                    .padding(.leading, 38)
+                    .padding(.top, 10)
+
+                Spacer()
+            }
+
+            Spacer()
+
+            // Lens release button on the lower-right side of the pro lens mount
+            HStack {
+                Spacer()
+                Circle()
+                    .fill(Color(white: 0.42))
+                    .frame(width: 6, height: 6)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.55), lineWidth: 0.6))
+                    .padding(.trailing, 20)
                     .padding(.bottom, 16)
             }
         }
     }
 
-    private var opticalPrimeLens: some View {
-        ZStack {
+    // MARK: Shared Hardware Sub-parts
+
+    private func frontHandgrip(width: CGFloat, height: CGFloat, cornerRadius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.08, green: 0.085, blue: 0.10),
+                        Color(red: 0.15, green: 0.155, blue: 0.175),
+                        Color(red: 0.22, green: 0.225, blue: 0.245),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+            .frame(width: width, height: height)
+            .overlay(
+                HStack(spacing: 0) {
+                    Spacer()
+                    Rectangle()
+                        .fill(Color.white.opacity(0.14))
+                        .frame(width: 1.5)
+                        .padding(.trailing, 4)
+                }
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.45), lineWidth: 0.75)
+            )
+            .shadow(color: Color.black.opacity(0.45), radius: 3, x: 2, y: 0)
+    }
+
+    private var strapLug: some View {
+        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+            .fill(
+                LinearGradient(
+                    colors: [Color(white: 0.86), Color(white: 0.56), Color(white: 0.76)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .frame(width: 6, height: 11)
+            .overlay(
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5)
+            )
+    }
+
+    private func hotShoe(dark: Bool) -> some View {
+        ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: dark
+                            ? [Color(white: 0.42), Color(white: 0.24)]
+                            : [Color(white: 0.84), Color(white: 0.62)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: 26, height: 4)
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(Color(white: dark ? 0.14 : 0.28))
+                .frame(width: 18, height: 2)
+        }
+    }
+
+    private func knurledDial(width: CGFloat, height: CGFloat, dark: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(
+                LinearGradient(
+                    colors: dark
+                        ? [Color(white: 0.36), Color(white: 0.20), Color(white: 0.32), Color(white: 0.16)]
+                        : [Color(white: 0.88), Color(white: 0.64), Color(white: 0.82), Color(white: 0.54)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+            .frame(width: width, height: height)
+            .overlay(
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .strokeBorder(Color.black.opacity(dark ? 0.45 : 0.22), lineWidth: 0.5)
+            )
+    }
+
+    private func opticalPrimeLens(
+        diameter: CGFloat,
+        mountRingAccent: Color?,
+        barrelRedStripe: Bool
+    ) -> some View {
+        let ratio = diameter / 74.0
+        return ZStack {
             Circle()
                 .fill(Color.black.opacity(0.45))
-                .frame(width: 78, height: 78)
+                .frame(width: 78 * ratio, height: 78 * ratio)
                 .blur(radius: 5)
                 .offset(y: 4)
 
+            // Brushed aluminum or copper-accented lens mount flange
             Circle()
                 .fill(
                     AngularGradient(
@@ -365,14 +611,21 @@ struct CameraHardwareVisual: View {
                         center: .center
                     )
                 )
-                .frame(width: 74, height: 74)
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 0.75))
+                .frame(width: 74 * ratio, height: 74 * ratio)
+                .overlay(
+                    Circle().strokeBorder(
+                        mountRingAccent ?? Color.black.opacity(0.35),
+                        lineWidth: mountRingAccent != nil ? 1.6 : 0.75
+                    )
+                )
 
+            // Lens mount index dot
             Circle()
                 .fill(Color(red: 0.82, green: 0.16, blue: 0.18))
                 .frame(width: 2.5, height: 2.5)
-                .offset(y: -35)
+                .offset(y: -35 * ratio)
 
+            // Satin anodized black barrel
             Circle()
                 .fill(
                     LinearGradient(
@@ -381,20 +634,24 @@ struct CameraHardwareVisual: View {
                         endPoint: .bottomTrailing
                     )
                 )
-                .frame(width: 66, height: 66)
+                .frame(width: 66 * ratio, height: 66 * ratio)
                 .overlay(
-                    Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
+                    Circle().strokeBorder(
+                        barrelRedStripe ? Color(red: 0.84, green: 0.14, blue: 0.16) : Color.white.opacity(0.14),
+                        lineWidth: barrelRedStripe ? 1.3 : 0.75
+                    )
                 )
 
             Circle()
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                .frame(width: 54, height: 54)
+                .frame(width: 54 * ratio, height: 54 * ratio)
 
             Circle()
                 .fill(Color(white: 0.05))
-                .frame(width: 46, height: 46)
+                .frame(width: 46 * ratio, height: 46 * ratio)
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75))
 
+            // Multi-coated optical front glass element
             Circle()
                 .fill(
                     RadialGradient(
@@ -405,10 +662,10 @@ struct CameraHardwareVisual: View {
                         ],
                         center: UnitPoint(x: 0.35, y: 0.32),
                         startRadius: 2,
-                        endRadius: 21
+                        endRadius: 21 * ratio
                     )
                 )
-                .frame(width: 38, height: 38)
+                .frame(width: 38 * ratio, height: 38 * ratio)
                 .overlay(
                     Circle()
                         .fill(
@@ -422,26 +679,59 @@ struct CameraHardwareVisual: View {
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 34, height: 34)
+                        .frame(width: 34 * ratio, height: 34 * ratio)
                 )
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
 
             Circle()
                 .fill(Color.black.opacity(0.85))
-                .frame(width: 15, height: 15)
+                .frame(width: 15 * ratio, height: 15 * ratio)
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5))
 
             Capsule()
                 .fill(Color.white.opacity(0.68))
-                .frame(width: 9, height: 3.5)
+                .frame(width: 9 * ratio, height: 3.5 * ratio)
                 .rotationEffect(.degrees(-38))
-                .offset(x: -7.5, y: -7.5)
+                .offset(x: -7.5 * ratio, y: -7.5 * ratio)
 
             Circle()
                 .fill(Color.cyan.opacity(0.5))
-                .frame(width: 3, height: 3)
-                .offset(x: 7, y: 8)
+                .frame(width: 3 * ratio, height: 3 * ratio)
+                .offset(x: 7 * ratio, y: 8 * ratio)
         }
+    }
+}
+
+/// Chamfered trapezoidal pentaprism hump ("军舰头") silhouette.
+private struct PentaprismHumpShape: InsettableShape {
+    var insetAmount: CGFloat = 0
+
+    func inset(by amount: CGFloat) -> PentaprismHumpShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        let topInset = r.width * 0.21
+        let corner: CGFloat = 4
+
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX + topInset - corner, y: r.minY + corner))
+        p.addQuadCurve(
+            to: CGPoint(x: r.minX + topInset + corner, y: r.minY),
+            control: CGPoint(x: r.minX + topInset, y: r.minY)
+        )
+        p.addLine(to: CGPoint(x: r.maxX - topInset - corner, y: r.minY))
+        p.addQuadCurve(
+            to: CGPoint(x: r.maxX - topInset + corner, y: r.minY + corner),
+            control: CGPoint(x: r.maxX - topInset, y: r.minY)
+        )
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        p.closeSubpath()
+        return p
     }
 }
 
