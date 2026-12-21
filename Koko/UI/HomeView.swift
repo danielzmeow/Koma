@@ -111,14 +111,21 @@ struct HomeView: View {
                     .frame(width: 1, height: 12)
 
                 HStack(spacing: 5) {
-                    BluetoothGlyph(size: 11)
-                        .foregroundStyle(bluetoothActive ? Color.primary.opacity(0.8) : Color.secondary.opacity(0.5))
-                        .accessibilityLabel(bluetoothActive ? "Bluetooth connected" : "Bluetooth inactive")
+                    if bluetoothActive {
+                        BluetoothGlyph(size: 11)
+                            .foregroundStyle(Color.primary.opacity(0.85))
+                            .accessibilityLabel("Bluetooth active")
+                    } else {
+                        Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(state == .disconnected ? Color.kokoWaiting : Color.secondary)
+                            .accessibilityLabel("Bluetooth disconnected")
+                    }
 
                     if paired.brand == .fujifilm && paired.fujifilmVariant != .basic {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(state == .ready ? Color.kokoActive : Color.secondary)
+                            .foregroundStyle(state == .ready ? Color.kokoActive : Color.secondary.opacity(0.6))
                             .accessibilityLabel("Secure BLE link")
                     }
                 }
@@ -126,10 +133,13 @@ struct HomeView: View {
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 7)
-        .background(Color.kokoSurface, in: Capsule())
+        .background(
+            state == .disconnected ? Color.kokoWaiting.opacity(0.12) : Color.kokoSurface,
+            in: Capsule()
+        )
         .overlay(
             Capsule().strokeBorder(
-                state == .ready ? status.tint.opacity(0.32) : Color.kokoHairline,
+                (state == .ready || state == .disconnected) ? status.tint.opacity(0.40) : Color.kokoHairline,
                 lineWidth: 1
             )
         )
@@ -238,7 +248,7 @@ struct HomeView: View {
         .buttonStyle(PrimaryButtonStyle())
     }
 
-    /// 1:1 Square Hero Map Card (live state) with floating frosted telemetry HUD.
+    /// 1:1 Square Hero Map Card (live state) with prominent bottom telemetry panel.
     /// Tapping opens the full-screen interactive GeoMapDetailView.
     @ViewBuilder
     private var liveHeroSquareMapCard: some View {
@@ -250,20 +260,22 @@ struct HomeView: View {
                     coordinate: loc.coordinate,
                     accuracy: loc.horizontalAccuracy,
                     accentTint: Color.kokoActive,
-                    isMuted: false
+                    isMuted: false,
+                    offlineBannerText: nil
                 ) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Image(systemName: "mappin.and.ellipse")
-                                .font(.subheadline)
+                                .font(.body.weight(.semibold))
                                 .foregroundStyle(Color.kokoActive)
                             Text(model.location.placeName ?? "Acquiring place…")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.system(size: 19, weight: .bold))
+                                .tracking(-0.2)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
+                                .minimumScaleFactor(0.72)
                             Spacer(minLength: 6)
-                            compactFreshness(loc)
+                            compactFreshness(loc, isOffline: false)
                         }
 
                         telemetryGrid(loc, dimmed: false)
@@ -275,22 +287,17 @@ struct HomeView: View {
         } else {
             HStack(spacing: 12) {
                 ProgressView()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Acquiring GPS fix…")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text("Waiting for satellite lock to feed the camera")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Acquiring GPS fix…")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                 Spacer()
             }
             .kokoCard(cornerRadius: 22, padding: 16)
         }
     }
 
-    /// 1:1 Square Map Card in Standby (Camera Away) when a last fix is known;
-    /// still tappable to inspect the last tagged location in full-screen Maps.
+    /// 1:1 Square Map Card in Standby (Camera Away) with an unmistakable offline
+    /// banner on the map and full last-known telemetry below.
     @ViewBuilder
     private var standbySquareCard: some View {
         if let loc = model.location.location {
@@ -300,37 +307,47 @@ struct HomeView: View {
                 SquareMapHeroShell(
                     coordinate: loc.coordinate,
                     accuracy: loc.horizontalAccuracy,
-                    accentTint: Color.secondary,
-                    isMuted: true
+                    accentTint: Color.kokoWaiting,
+                    isMuted: true,
+                    offlineBannerText: "Camera Away · Last Location"
                 ) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "moon.zzz.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: "mappin.slash")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.kokoWaiting)
                             Text(model.location.placeName ?? Self.compactCoord(loc.coordinate))
-                                .font(.subheadline.weight(.semibold))
+                                .font(.system(size: 19, weight: .bold))
+                                .tracking(-0.2)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Spacer()
-                            Text("Standby")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .minimumScaleFactor(0.72)
+                            Spacer(minLength: 6)
+                            compactFreshness(loc, isOffline: true)
                         }
+
+                        telemetryGrid(loc, dimmed: true)
+                    }
                 }
             }
             .buttonStyle(CardPressStyle())
             .accessibilityHint("Opens last tagged position on full-screen map")
         } else {
             HStack(spacing: 12) {
-                Image(systemName: "moon.zzz.fill")
+                Image(systemName: "antenna.radiowaves.left.and.right.slash")
                     .font(.title3)
-                    .foregroundStyle(.secondary)
-                Text("Standby")
-                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.kokoWaiting)
+                Text("Camera Away")
+                    .font(.headline)
                     .foregroundStyle(.primary)
                 Spacer()
             }
-            .kokoCard(cornerRadius: 22, padding: 16)
+            .padding(18)
+            .background(Color.kokoWaiting.opacity(0.10), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(Color.kokoWaiting.opacity(0.32), lineWidth: 1)
+            )
         }
     }
 
@@ -391,26 +408,26 @@ struct HomeView: View {
     private func telemetryGrid(_ loc: CLLocation, dimmed: Bool) -> some View {
         HStack(spacing: 0) {
             telemetryCell(
-                label: "Lat",
+                label: "LAT",
                 value: Self.coordText(loc.coordinate.latitude, pos: "N", neg: "S"),
                 dimmed: dimmed
             )
-            Rectangle().fill(Color.kokoHairline).frame(width: 1, height: 26)
+            Rectangle().fill(Color.kokoHairline).frame(width: 1, height: 34)
             telemetryCell(
-                label: "Lon",
+                label: "LON",
                 value: Self.coordText(loc.coordinate.longitude, pos: "E", neg: "W"),
                 dimmed: dimmed
             )
-            Rectangle().fill(Color.kokoHairline).frame(width: 1, height: 26)
+            Rectangle().fill(Color.kokoHairline).frame(width: 1, height: 34)
             telemetryCell(
-                label: "Alt",
+                label: "ALT",
                 value: "\(Int(loc.altitude.rounded())) m",
                 dimmed: dimmed,
-                maxWidth: 66
+                maxWidth: 74
             )
         }
-        .padding(.vertical, 8)
-        .background(Color.kokoSubtleFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .padding(.vertical, 11)
+        .background(Color.kokoSubtleFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
     private func telemetryCell(
@@ -419,35 +436,36 @@ struct HomeView: View {
         dimmed: Bool,
         maxWidth: CGFloat? = .infinity
     ) -> some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 3) {
             Text(label)
-                .font(.caption2.weight(.medium))
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .tracking(0.8)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                .font(.system(size: 14.5, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
-                .foregroundStyle(dimmed ? Color.primary.opacity(0.5) : Color.primary)
+                .foregroundStyle(dimmed ? Color.primary.opacity(0.68) : Color.primary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.78)
         }
         .frame(maxWidth: maxWidth)
         .padding(.horizontal, 6)
     }
 
-    private func compactFreshness(_ loc: CLLocation) -> some View {
+    private func compactFreshness(_ loc: CLLocation, isOffline: Bool) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let age = max(0, ctx.date.timeIntervalSince(loc.timestamp))
-            let fresh = age < 8
+            let fresh = !isOffline && age < 8
             let blink = Int(ctx.date.timeIntervalSince1970) % 2 == 0
             HStack(spacing: 5) {
                 Circle()
                     .fill(fresh ? Color.kokoActive : Color.kokoWaiting)
-                    .frame(width: 6, height: 6)
+                    .frame(width: 7, height: 7)
                     .opacity(fresh && !blink ? 0.35 : 1)
                 Text(Self.shortAge(age))
-                    .font(.caption2.weight(.medium))
+                    .font(.caption.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isOffline ? Color.kokoWaiting : Color.secondary)
             }
         }
     }
@@ -488,77 +506,102 @@ private struct SquareMapHeroShell<HUDContent: View>: View {
     let accuracy: CLLocationDistance
     let accentTint: Color
     let isMuted: Bool
+    let offlineBannerText: String?
     @ViewBuilder let hudContent: () -> HUDContent
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
 
-        ZStack {
-            mapContent
-                .saturation(isMuted ? 0.12 : 0.9)
-                .allowsHitTesting(false)
-
-            // Center location reticle (shifted slightly upward so it clears the bottom HUD cleanly)
+        VStack(spacing: 0) {
+            // Upper map viewport inside the 1:1 square
             ZStack {
-                Circle()
-                    .fill(accentTint.opacity(isMuted ? 0.14 : 0.24))
-                    .frame(width: 38, height: 38)
-                Circle()
-                    .fill(accentTint)
-                    .frame(width: 12, height: 12)
-                    .overlay(Circle().strokeBorder(.white, lineWidth: 2.2))
-                    .shadow(color: Color.black.opacity(0.28), radius: 5, y: 2)
-            }
-            .offset(y: -36)
+                mapContent
+                    .saturation(isMuted ? 0.18 : 0.92)
+                    .allowsHitTesting(false)
 
-            VStack {
-                // Top frosted micro-badges + expand affordance
-                HStack(spacing: 6) {
-                    mapBadge("WGS-84")
-                    if accuracy > 0 {
-                        mapBadge("±\(Int(accuracy.rounded())) m")
-                    }
-                    Spacer()
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 28, height: 28)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(Circle().strokeBorder(Color.kokoHairline, lineWidth: 0.6))
+                if isMuted {
+                    Color.kokoCanvas.opacity(0.22)
+                        .allowsHitTesting(false)
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 12)
 
-                Spacer()
+                // Centered location reticle
+                ZStack {
+                    Circle()
+                        .fill(accentTint.opacity(isMuted ? 0.18 : 0.24))
+                        .frame(width: 38, height: 38)
+                    Circle()
+                        .fill(accentTint)
+                        .frame(width: 12, height: 12)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 2.2))
+                        .shadow(color: Color.black.opacity(0.28), radius: 5, y: 2)
+                }
 
-                // Floating frosted glass telemetry HUD inside the 1:1 square
-                hudContent()
-                    .padding(13)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(Color.kokoHairline, lineWidth: 0.8)
-                    )
-                    .padding(10)
+                VStack {
+                    HStack(spacing: 6) {
+                        if let offlineBannerText {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text(offlineBannerText)
+                                    .font(.caption.weight(.bold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .background(Color.kokoWaiting, in: Capsule())
+                            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                        } else {
+                            mapBadge("WGS-84")
+                            if accuracy > 0 {
+                                mapBadge("±\(Int(accuracy.rounded())) m")
+                            }
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 28, height: 28)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().strokeBorder(Color.kokoHairline, lineWidth: 0.6))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
+
+                    Spacer()
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Rectangle()
+                .fill(isMuted ? Color.kokoWaiting.opacity(0.32) : Color.kokoHairline)
+                .frame(height: 1)
+
+            // Generous primary telemetry footer anchored inside the 1:1 square
+            hudContent()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 15)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.kokoSurface)
         }
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: .infinity)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.kokoHairline, lineWidth: 1))
+        .overlay(
+            shape.strokeBorder(
+                isMuted ? Color.kokoWaiting.opacity(0.45) : Color.kokoHairline,
+                lineWidth: isMuted ? 1.25 : 1
+            )
+        )
         .shadow(color: Color.black.opacity(0.08), radius: 16, y: 6)
     }
 
     @ViewBuilder
     private var mapContent: some View {
-        // Offset center slightly south so the visual reticle sits nicely in the upper open half of the 1:1 square
-        let shiftedCenter = CLLocationCoordinate2D(
-            latitude: coordinate.latitude - 0.00055,
-            longitude: coordinate.longitude
-        )
         let region = MKCoordinateRegion(
-            center: shiftedCenter,
-            span: MKCoordinateSpan(latitudeDelta: 0.0048, longitudeDelta: 0.0048)
+            center: coordinate,
+            span: MKCoordinateSpan(latitudeDelta: 0.0042, longitudeDelta: 0.0042)
         )
         if #available(iOS 17.0, *) {
             Map(initialPosition: .region(region), interactionModes: [])
@@ -616,7 +659,7 @@ private struct StatusPresentation {
             title = "Camera Away"
             shortTitle = "Away"
             detail = "Will reconnect automatically when in range"
-            tint = Color(white: 0.55)
+            tint = .kokoWaiting
         case .paused:
             title = "Paused"
             shortTitle = "Paused"
