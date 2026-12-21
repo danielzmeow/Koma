@@ -44,125 +44,17 @@ struct CameraModelStageView: View {
                     )
                 }
             } else {
-                UnpairedLensStage()
+                CameraHardwareVisual(
+                    accentTint: Color(white: 0.55),
+                    isLive: false,
+                    isInactive: false,
+                    scale: 1.0,
+                    showShadow: true
+                )
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: pairedCamera == nil ? 176 : 144)
-    }
-}
-
-// MARK: - Unpaired Optical Lens Centerpiece (unknown camera)
-
-private struct UnpairedLensStage: View {
-    var body: some View {
-        ZStack {
-            // Soft studio drop shadow
-            Circle()
-                .fill(Color.black.opacity(0.22))
-                .frame(width: 122, height: 122)
-                .blur(radius: 14)
-                .offset(y: 10)
-
-            // Outer brushed anodized silver barrel bezel
-            Circle()
-                .fill(
-                    AngularGradient(
-                        colors: [
-                            Color(white: 0.88),
-                            Color(white: 0.56),
-                            Color(white: 0.84),
-                            Color(white: 0.46),
-                            Color(white: 0.88),
-                        ],
-                        center: .center
-                    )
-                )
-                .frame(width: 124, height: 124)
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.25), lineWidth: 0.75))
-
-            // Crimson alignment index dot
-            Circle()
-                .fill(Color(red: 0.84, green: 0.16, blue: 0.18))
-                .frame(width: 3.5, height: 3.5)
-                .offset(y: -58)
-
-            // Matte black knurled barrel
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [Color(white: 0.21), Color(white: 0.07), Color(white: 0.15)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 112, height: 112)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
-
-            // Fine engraved focus-ring ticks
-            Circle()
-                .stroke(
-                    Color.white.opacity(0.14),
-                    style: StrokeStyle(lineWidth: 2, dash: [1, 4.5])
-                )
-                .frame(width: 100, height: 100)
-
-            // Inner lens hood step
-            Circle()
-                .fill(Color(white: 0.04))
-                .frame(width: 84, height: 84)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
-
-            // Deep multi-coated front glass element
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color(red: 0.12, green: 0.26, blue: 0.36),
-                            Color(red: 0.04, green: 0.09, blue: 0.14),
-                            Color(white: 0.02),
-                        ],
-                        center: UnitPoint(x: 0.34, y: 0.30),
-                        startRadius: 3,
-                        endRadius: 38
-                    )
-                )
-                .frame(width: 72, height: 72)
-                .overlay(
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.kokoActive.opacity(0.24),
-                                    .clear,
-                                    Color.purple.opacity(0.22),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 66, height: 66)
-                )
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
-
-            // Subtle aperture blades icon inside deep glass
-            Image(systemName: "camera.aperture")
-                .font(.system(size: 28, weight: .ultraLight))
-                .foregroundStyle(Color.white.opacity(0.26))
-
-            // Primary curved optical specular reflection
-            Capsule()
-                .fill(Color.white.opacity(0.65))
-                .frame(width: 16, height: 5.5)
-                .rotationEffect(.degrees(-38))
-                .offset(x: -14, y: -14)
-
-            // Secondary cyan coating glint
-            Circle()
-                .fill(Color.cyan.opacity(0.45))
-                .frame(width: 5, height: 5)
-                .offset(x: 13, y: 15)
-        }
+        .frame(height: pairedCamera == nil ? 168 : 144)
     }
 }
 
@@ -187,7 +79,7 @@ struct CameraHardwareVisual: View {
             }
 
             cameraBody
-                .scaleEffect(scale)
+                .scaleEffect(x: -scale, y: scale)
                 .opacity(isInactive ? 0.72 : 1.0)
                 .saturation(isInactive ? 0.65 : 1.0)
                 .animation(.easeInOut(duration: 0.25), value: isInactive)
