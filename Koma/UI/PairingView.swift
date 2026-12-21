@@ -210,8 +210,9 @@ struct PairingView: View {
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    BrandWordmarkView(size: 13.5)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    BrandWordmarkView(size: 10.5)
+                        .alignmentGuide(.firstTextBaseline) { d in d[.bottom] }
                         .fixedSize()
 
                     Text(modelTitle)

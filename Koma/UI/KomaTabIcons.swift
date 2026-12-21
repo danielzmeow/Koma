@@ -40,53 +40,61 @@ enum KomaTabIcons {
         ctx.fillPath(using: .evenOdd)
     }
 
-    // MARK: - 2. Transfer (Photo frame with download arrow)
+    // MARK: - 2. Transfer (Photo frame with crisp downward arrow)
 
     static let transferOutline: UIImage = render { ctx in
         configureStroke(ctx)
-        let frame = UIBezierPath(roundedRect: CGRect(x: 3.4, y: 3.8, width: 17.2, height: 16.4), cornerRadius: 4.2)
+        let frame = UIBezierPath(roundedRect: CGRect(x: 3.0, y: 3.9, width: 18.0, height: 16.2), cornerRadius: 4.6)
         ctx.addPath(frame.cgPath)
         ctx.strokePath()
 
-        // Downward transfer arrow inside frame
-        ctx.move(to: CGPoint(x: 12, y: 7.8))
-        ctx.addLine(to: CGPoint(x: 12, y: 15.6))
+        // Centered downward arrow
+        ctx.move(to: CGPoint(x: 12.0, y: 8.0))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 15.6))
         ctx.move(to: CGPoint(x: 8.8, y: 12.6))
-        ctx.addLine(to: CGPoint(x: 12, y: 15.8))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 15.8))
         ctx.addLine(to: CGPoint(x: 15.2, y: 12.6))
         ctx.strokePath()
     }
 
     static let transferFill: UIImage = render { ctx in
+        // Solid outer rounded squircle matching cameraFill optical weight
         ctx.setFillColor(UIColor.black.cgColor)
-        let outer = UIBezierPath(roundedRect: CGRect(x: 3.2, y: 3.6, width: 17.6, height: 16.8), cornerRadius: 4.4)
-        let shaft = UIBezierPath(roundedRect: CGRect(x: 11.0, y: 7.4, width: 2.0, height: 7.6), cornerRadius: 1.0)
-        outer.append(shaft)
-
-        let head = UIBezierPath()
-        head.move(to: CGPoint(x: 8.1, y: 12.2))
-        head.addLine(to: CGPoint(x: 12.0, y: 16.6))
-        head.addLine(to: CGPoint(x: 15.9, y: 12.2))
-        head.close()
-        outer.append(head)
-
+        let outer = UIBezierPath(roundedRect: CGRect(x: 2.8, y: 3.7, width: 18.4, height: 16.6), cornerRadius: 4.8)
         ctx.addPath(outer.cgPath)
-        ctx.fillPath(using: .evenOdd)
+        ctx.fillPath()
+
+        // Punch out the exact same downward arrow cleanly with .clear blend mode
+        // (avoids evenOdd self-intersection artifacts where shaft meets chevron).
+        ctx.saveGState()
+        ctx.setBlendMode(.clear)
+        ctx.setStrokeColor(UIColor.black.cgColor)
+        ctx.setLineWidth(2.05)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        ctx.move(to: CGPoint(x: 12.0, y: 7.9))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 15.7))
+        ctx.move(to: CGPoint(x: 8.7, y: 12.6))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 15.9))
+        ctx.addLine(to: CGPoint(x: 15.3, y: 12.6))
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 
-    // MARK: - 3. Studio (Film strip / Koma frame)
+    // MARK: - 3. Studio (35mm Koma film strip)
 
     static let studioOutline: UIImage = render { ctx in
         configureStroke(ctx)
-        let strip = UIBezierPath(roundedRect: CGRect(x: 3.2, y: 4.4, width: 17.6, height: 15.2), cornerRadius: 3.6)
+        let strip = UIBezierPath(roundedRect: CGRect(x: 3.0, y: 4.1, width: 18.0, height: 15.8), cornerRadius: 4.2)
         ctx.addPath(strip.cgPath)
         ctx.strokePath()
 
-        // Left & right sprocket lines
-        ctx.move(to: CGPoint(x: 7.4, y: 4.4))
-        ctx.addLine(to: CGPoint(x: 7.4, y: 19.6))
-        ctx.move(to: CGPoint(x: 16.6, y: 4.4))
-        ctx.addLine(to: CGPoint(x: 16.6, y: 19.6))
+        // Sprocket rail lines
+        ctx.move(to: CGPoint(x: 7.4, y: 4.2))
+        ctx.addLine(to: CGPoint(x: 7.4, y: 19.8))
+        ctx.move(to: CGPoint(x: 16.6, y: 4.2))
+        ctx.addLine(to: CGPoint(x: 16.6, y: 19.8))
         ctx.strokePath()
 
         // Center frame divider
@@ -97,17 +105,26 @@ enum KomaTabIcons {
 
     static let studioFill: UIImage = render { ctx in
         ctx.setFillColor(UIColor.black.cgColor)
-        let combined = UIBezierPath(roundedRect: CGRect(x: 3.0, y: 4.2, width: 18.0, height: 15.6), cornerRadius: 3.8)
-        // Sprocket cutouts
-        for y in [6.8, 11.1, 15.4] {
-            combined.append(UIBezierPath(roundedRect: CGRect(x: 4.6, y: y, width: 1.8, height: 1.8), cornerRadius: 0.5))
-            combined.append(UIBezierPath(roundedRect: CGRect(x: 17.6, y: y, width: 1.8, height: 1.8), cornerRadius: 0.5))
+        let outer = UIBezierPath(roundedRect: CGRect(x: 2.8, y: 3.9, width: 18.4, height: 16.2), cornerRadius: 4.4)
+        ctx.addPath(outer.cgPath)
+        ctx.fillPath()
+
+        ctx.saveGState()
+        ctx.setBlendMode(.clear)
+        ctx.setFillColor(UIColor.black.cgColor)
+
+        // Clean symmetric sprocket holes
+        for y in [6.4, 11.0, 15.6] {
+            let leftHole = UIBezierPath(roundedRect: CGRect(x: 4.5, y: y, width: 1.9, height: 1.9), cornerRadius: 0.55)
+            let rightHole = UIBezierPath(roundedRect: CGRect(x: 17.6, y: y, width: 1.9, height: 1.9), cornerRadius: 0.55)
+            ctx.addPath(leftHole.cgPath)
+            ctx.addPath(rightHole.cgPath)
         }
-        // Center frames cutout
-        combined.append(UIBezierPath(roundedRect: CGRect(x: 8.4, y: 6.2, width: 7.2, height: 4.8), cornerRadius: 0.9))
-        combined.append(UIBezierPath(roundedRect: CGRect(x: 8.4, y: 13.0, width: 7.2, height: 4.8), cornerRadius: 0.9))
-        ctx.addPath(combined.cgPath)
-        ctx.fillPath(using: .evenOdd)
+        // Two exposed film frames down the center
+        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 8.3, y: 6.0, width: 7.4, height: 4.9), cornerRadius: 1.0).cgPath)
+        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 8.3, y: 13.1, width: 7.4, height: 4.9), cornerRadius: 1.0).cgPath)
+        ctx.fillPath()
+        ctx.restoreGState()
     }
 
     // MARK: - 4. Settings

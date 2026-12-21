@@ -13,8 +13,10 @@
 import Combine
 import Foundation
 import FujiKit
+import ImageIO
 import Photos
 import UIKit
+import UniformTypeIdentifiers
 
 enum TransferRouteOption: String, CaseIterable, Identifiable {
     case wifi = "Wi-Fi"
@@ -48,12 +50,13 @@ enum WifiConnectionPhase: Equatable {
     case wakingBLE
     case joiningWifi(String)
     case connectingPTP
+    case connectingUSB
     case connected(cameraName: String, count: Int, battery: UInt32?)
     case failed(String)
 
     var isBusy: Bool {
         switch self {
-        case .wakingBLE, .joiningWifi, .connectingPTP: return true
+        case .wakingBLE, .joiningWifi, .connectingPTP, .connectingUSB: return true
         default: return false
         }
     }
@@ -135,7 +138,7 @@ final class PhotoTransferService: ObservableObject {
     @Published private(set) var downloadProgress: Double = 0
     @Published private(set) var currentFileLabel: String?
     @Published private(set) var lastSummary: ImportSummary?
-    @Published private(set) var lastError: String?
+    @Published var lastError: String?
 
     // Local imported library
     @Published private(set) var importedDays: [ImportedDayGroup] = []
@@ -153,6 +156,13 @@ final class PhotoTransferService: ObservableObject {
 
     init() {
         reloadLibrary()
+        #if DEBUG && targetEnvironment(simulator)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, self.importedDays.isEmpty else { return }
+            self.loadSampleFrames()
+        }
+        #endif
     }
 
     // MARK: - Wi-Fi Gallery Connect (BLE Wake via shared Koma GATTClient → NEHotspotConfiguration → PTP/IP)
@@ -285,8 +295,8 @@ final class PhotoTransferService: ObservableObject {
 
         activeTask = Task { [weak self] in
             guard let self else { return }
-            self.wifiPhase = .connectingPTP
-            self.statusMessage = "Waiting for USB-C Fujifilm camera (USB CARD READER mode)…"
+            self.wifiPhase = .connectingUSB
+            self.statusMessage = String(localized: "Waiting for USB-C camera (USB CARD READER mode)…")
             self.log("Opening USB-C ImageCaptureCore card source…")
 
             let source = ImageCaptureFileSource()
@@ -744,3 +754,132 @@ final class PhotoTransferService: ObservableObject {
         return groups
     }
 }
+
+#if DEBUG
+extension PhotoTransferService {
+    var hasSampleFrames: Bool {
+        importedDays.contains { $0.day == "2026-12-21" && $0.photos.contains { $0.route == "sample" } }
+    }
+
+    func loadSampleFrames() {
+        let specs: [(name: String, sim: FilmSimulation, shutter: Double, aperture: Double, iso: Int, colors: [UIColor])] = [
+            ("DSCF1842.JPG", .classicChrome, 1.0 / 500.0, 2.0, 160, [
+                UIColor(red: 0.16, green: 0.24, blue: 0.30, alpha: 1),
+                UIColor(red: 0.38, green: 0.52, blue: 0.58, alpha: 1),
+                UIColor(red: 0.85, green: 0.72, blue: 0.56, alpha: 1),
+            ]),
+            ("DSCF1841.JPG", .classicNeg, 1.0 / 250.0, 2.8, 320, [
+                UIColor(red: 0.26, green: 0.13, blue: 0.12, alpha: 1),
+                UIColor(red: 0.66, green: 0.29, blue: 0.22, alpha: 1),
+                UIColor(red: 0.91, green: 0.67, blue: 0.38, alpha: 1),
+            ]),
+            ("DSCF1840.JPG", .acros, 1.0 / 1000.0, 4.0, 400, [
+                UIColor(white: 0.10, alpha: 1),
+                UIColor(white: 0.34, alpha: 1),
+                UIColor(white: 0.78, alpha: 1),
+            ]),
+            ("DSCF1839.JPG", .realaAce, 1.0 / 125.0, 2.0, 200, [
+                UIColor(red: 0.11, green: 0.24, blue: 0.19, alpha: 1),
+                UIColor(red: 0.26, green: 0.52, blue: 0.40, alpha: 1),
+                UIColor(red: 0.68, green: 0.84, blue: 0.73, alpha: 1),
+            ]),
+            ("DSCF1838.JPG", .nostalgicNeg, 1.0 / 640.0, 2.8, 160, [
+                UIColor(red: 0.32, green: 0.22, blue: 0.13, alpha: 1),
+                UIColor(red: 0.70, green: 0.46, blue: 0.22, alpha: 1),
+                UIColor(red: 0.95, green: 0.82, blue: 0.58, alpha: 1),
+            ]),
+            ("DSCF1837.JPG", .velvia, 1.0 / 320.0, 2.0, 125, [
+                UIColor(red: 0.14, green: 0.16, blue: 0.32, alpha: 1),
+                UIColor(red: 0.54, green: 0.24, blue: 0.48, alpha: 1),
+                UIColor(red: 0.92, green: 0.52, blue: 0.44, alpha: 1),
+            ]),
+        ]
+
+        let sampleDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KomaSampleFrames", isDirectory: true)
+        try? FileManager.default.createDirectory(at: sampleDir, withIntermediateDirectories: true)
+
+        var photos: [ImportedPhoto] = []
+        for spec in specs {
+            let fileURL = sampleDir.appendingPathComponent(spec.name)
+            let data = Self.renderSampleJPEG(
+                colors: spec.colors,
+                shutter: spec.shutter,
+                aperture: spec.aperture,
+                iso: spec.iso
+            )
+            try? data.write(to: fileURL, options: .atomic)
+            let exif = Self.readHeadEXIF(url: fileURL)
+            photos.append(ImportedPhoto(
+                id: fileURL.path,
+                url: fileURL,
+                thumbnailURL: fileURL,
+                fileName: spec.name,
+                day: "2026-12-21",
+                kind: .jpeg,
+                fileSize: data.count,
+                cameraModel: "X-E5",
+                route: "sample",
+                exif: exif,
+                look: .filmSimulation(spec.sim)
+            ))
+        }
+
+        importedDays = [ImportedDayGroup(day: "2026-12-21", photos: photos)]
+    }
+
+    func clearSampleFrames() {
+        reloadLibrary()
+    }
+
+    private static func renderSampleJPEG(
+        colors: [UIColor],
+        shutter: Double,
+        aperture: Double,
+        iso: Int
+    ) -> Data {
+        let size = CGSize(width: 800, height: 600)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { ctx in
+            let cg = ctx.cgContext
+            let cgColors = colors.map(\.cgColor) as CFArray
+            let space = CGColorSpaceCreateDeviceRGB()
+            if let gradient = CGGradient(colorsSpace: space, colors: cgColors, locations: [0, 0.52, 1]) {
+                cg.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: 0, y: 0),
+                    end: CGPoint(x: size.width, y: size.height),
+                    options: []
+                )
+            }
+            // Subtle sunlit horizon silhouette for realistic photographic depth
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.16).cgColor)
+            cg.fill(CGRect(x: 0, y: size.height * 0.68, width: size.width, height: size.height * 0.32))
+            cg.setFillColor(UIColor.white.withAlphaComponent(0.18).cgColor)
+            cg.fillEllipse(in: CGRect(x: size.width * 0.62, y: size.height * 0.18, width: 120, height: 120))
+        }
+
+        let mutable = NSMutableData()
+        guard let cgImage = image.cgImage,
+              let dest = CGImageDestinationCreateWithData(mutable, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return image.jpegData(compressionQuality: 0.86) ?? Data()
+        }
+        let props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.86,
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "FUJIFILM",
+                kCGImagePropertyTIFFModel: "X-E5",
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifExposureTime: shutter,
+                kCGImagePropertyExifFNumber: aperture,
+                kCGImagePropertyExifISOSpeedRatings: [iso],
+                kCGImagePropertyExifDateTimeOriginal: "2026:12:21 16:42:10",
+            ],
+        ]
+        CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
+        CGImageDestinationFinalize(dest)
+        return mutable as Data
+    }
+}
+#endif

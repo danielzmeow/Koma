@@ -13,13 +13,15 @@ struct NativeTabContainer<
     CameraContent: View,
     TransferContent: View,
     StudioContent: View,
-    SettingsContent: View
+    SettingsContent: View,
+    AccessoryContent: View
 >: UIViewControllerRepresentable {
     @Binding var selection: KomaTab
     let cameraView: CameraContent
     let transferView: TransferContent
     let studioView: StudioContent
     let settingsView: SettingsContent
+    let accessoryView: AccessoryContent
 
     func makeCoordinator() -> Coordinator {
         Coordinator(selection: $selection)
@@ -33,7 +35,7 @@ struct NativeTabContainer<
         cameraVC.tabBarItem = makeIconOnlyItem(
             outline: KomaTabIcons.cameraOutline,
             filled: KomaTabIcons.cameraFill,
-            accessibilityLabel: "Camera",
+            accessibilityLabel: String(localized: "Camera"),
             tag: 0
         )
 
@@ -41,7 +43,7 @@ struct NativeTabContainer<
         transferVC.tabBarItem = makeIconOnlyItem(
             outline: KomaTabIcons.transferOutline,
             filled: KomaTabIcons.transferFill,
-            accessibilityLabel: "Transfer",
+            accessibilityLabel: String(localized: "Transfer"),
             tag: 1
         )
 
@@ -49,7 +51,7 @@ struct NativeTabContainer<
         studioVC.tabBarItem = makeIconOnlyItem(
             outline: KomaTabIcons.studioOutline,
             filled: KomaTabIcons.studioFill,
-            accessibilityLabel: "Studio",
+            accessibilityLabel: String(localized: "Studio"),
             tag: 2
         )
 
@@ -57,7 +59,7 @@ struct NativeTabContainer<
         settingsVC.tabBarItem = makeIconOnlyItem(
             outline: KomaTabIcons.settingsOutline,
             filled: KomaTabIcons.settingsFill,
-            accessibilityLabel: "Settings",
+            accessibilityLabel: String(localized: "Settings"),
             tag: 3
         )
 
@@ -65,6 +67,16 @@ struct NativeTabContainer<
         controller.selectedIndex = index(for: selection)
         controller.tabBar.tintColor = .label
         controller.tabBar.unselectedItemTintColor = .secondaryLabel
+
+        if #available(iOS 26.0, *) {
+            // Adding a child controller here would register a fifth tab.
+            // The accessory observes its binding and AppModel in place.
+            let content = UIHostingConfiguration { accessoryView }
+                .margins(.all, 0)
+                .makeContentView()
+            controller.bottomAccessory = UITabAccessory(contentView: content)
+        }
+
         return controller
     }
 

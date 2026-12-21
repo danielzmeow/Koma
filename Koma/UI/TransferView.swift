@@ -2,12 +2,10 @@
 //  TransferView.swift
 //  Koma
 //
-//  Unified Fujifilm photo & video transfer workspace powered by FujiKit:
-//   - Camera Wi-Fi (BLE wake over Koma's shared GATT link → NEHotspotConfiguration → ReadOnlyPTP)
-//   - USB-C Card Reader (ImageCaptureCore, supports .RAF + .JPG + .MOV)
-//   - External SD Card / Files Folder (FolderSource)
-//   - Apple Photos Fujifilm Archive (PhotoLibrarySource)
-//  Plus local day-grouped library with Film Simulation badges and full EXIF/MakerNote inspector.
+//  Proposal B · Gallery-First Leica Minimalist Flow:
+//  Clean header with USB / Import Sources / Transfer Options controls,
+//  read-only transfer summary, emulsion filter chips,
+//  and 2-column 4:3 frame gallery with EXIF captions and full telemetry inspector.
 //
 
 import FujiKit
@@ -18,402 +16,570 @@ import UniformTypeIdentifiers
 struct TransferView: View {
     @EnvironmentObject private var model: AppModel
 
+    @State private var showingOptionsSheet = false
     @State private var showingManualWifiSheet = false
     @State private var manualSSID = ""
     @State private var manualPassword = ""
     @State private var showingFolderPicker = false
     @State private var revealWifiPassword = false
     @State private var inspectedPhoto: ImportedPhoto?
+    @State private var selectedFilmFilter: String? = nil
 
     private var transfer: PhotoTransferService { model.transfer }
     private var bleReady: Bool { model.camera.state == .ready }
+
+    private var cameraDisplayModel: String {
+        if let reported = model.camera.reportedModel, !reported.isEmpty {
+            return CameraAssetCatalog.modelTitle(forCameraNamed: reported)
+        }
+        if let paired = model.camera.pairedCamera {
+            return CameraAssetCatalog.modelTitle(for: paired)
+        }
+        return "Fujifilm"
+    }
+
+    private var allImportedPhotos: [ImportedPhoto] {
+        transfer.importedDays.flatMap(\.photos)
+    }
+
+    private var availableFilmFilters: [String] {
+        var counts: [String: Int] = [:]
+        for photo in allImportedPhotos {
+            if let label = photo.filmSimulationLabel {
+                counts[label, default: 0] += 1
+            }
+        }
+        return counts.sorted { a, b in
+            if a.value != b.value { return a.value > b.value }
+            return a.key < b.key
+        }.map(\.key)
+    }
+
+    private var filteredImportedPhotos: [ImportedPhoto] {
+        guard let filter = selectedFilmFilter else { return allImportedPhotos }
+        return allImportedPhotos.filter { $0.filmSimulationLabel == filter }
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 KomaBackground()
 
-                ScrollView {
-                    VStack(spacing: 18) {
-                        routePicker
-                        routeControlCard
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if #unavailable(iOS 26.0) {
+                            cameraStrip
+                        }
+
+                        optionsSummaryRow
+
+                        if let creds = transfer.wifiCredentials {
+                            wifiCredentialsBar(creds)
+                        }
 
                         if let prompt = transfer.cameraPrompt {
                             promptBanner(prompt)
-                        }
-
-                        if let err = transfer.lastError {
-                            errorBanner(err)
-                        }
-
-                        if transfer.isImporting || transfer.statusMessage != nil {
-                            statusProgressCard
                         }
 
                         if transfer.wifiPhase.isConnected && !transfer.remoteItems.isEmpty {
                             remoteGallerySection
                         }
 
-                        importedLibrarySection
+                        if !allImportedPhotos.isEmpty {
+                            emulsionFilterBar
+                        }
+
+                        gallerySection
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 20)
                     .padding(.top, 8)
-                    .padding(.bottom, 32)
+                    .padding(.bottom, 120)
                 }
             }
-            .navigationTitle("Transfer")
+            .komaNavTitle("Transfer")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if transfer.wifiPhase.isConnected || transfer.wifiPhase.isBusy {
-                        Button("Disconnect", role: .destructive) {
-                            transfer.disconnectCamera()
-                        }
-                        .font(.subheadline.weight(.semibold))
-                    } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
                         Button {
-                            transfer.reloadLibrary()
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                                transfer.selectedRoute = .usb
+                                transfer.connectUSB()
+                            }
                         } label: {
-                            Image(systemName: "arrow.clockwise")
+                            Label("USB-C (RAW + JPEG)", systemImage: "cable.connector")
                         }
+
+                        Button {
+                            transfer.selectedRoute = .folder
+                            showingFolderPicker = true
+                        } label: {
+                            Label("Folder / SD Card", systemImage: "folder")
+                        }
+
+                        Button {
+                            transfer.selectedRoute = .photos
+                            let modelHint = model.camera.reportedModel ?? model.camera.pairedCamera?.name ?? "X100VI"
+                            transfer.importFromPhotosLibrary(cameraModel: modelHint)
+                        } label: {
+                            Label("Photos Library", systemImage: "photo.on.rectangle")
+                        }
+
+                        Divider()
+
+                        Button {
+                            showingManualWifiSheet = true
+                        } label: {
+                            Label("Manual Wi-Fi…", systemImage: "wifi")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
                     }
+                    .accessibilityLabel(String(localized: "Import Sources"))
+
+                    Button {
+                        showingOptionsSheet = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel(String(localized: "Transfer Options"))
                 }
             }
-            .fileImporter(
-                isPresented: $showingFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let folder = urls.first {
-                    transfer.importFromFolder(folder)
-                }
+        }
+        .fileImporter(
+            isPresented: $showingFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let folder = urls.first {
+                transfer.importFromFolder(folder)
             }
-            .sheet(isPresented: $showingManualWifiSheet) {
-                manualWifiSheet
+        }
+        .sheet(isPresented: $showingOptionsSheet) {
+            transferOptionsSheet
+        }
+        .sheet(isPresented: $showingManualWifiSheet) {
+            manualWifiSheet
+        }
+        .sheet(item: $inspectedPhoto) { photo in
+            ImportedPhotoDetailSheet(photo: photo)
+        }
+        .alert(
+            String(localized: "Transfer"),
+            isPresented: Binding(
+                get: { transfer.lastError != nil },
+                set: { if !$0 { transfer.lastError = nil } }
+            ),
+            presenting: transfer.lastError
+        ) { _ in
+            Button("OK", role: .cancel) {
+                transfer.lastError = nil
             }
-            .sheet(item: $inspectedPhoto) { photo in
-                ImportedPhotoDetailSheet(photo: photo)
-            }
+        } message: { err in
+            Text(err)
         }
     }
 
-    // MARK: - Route Picker
+    // MARK: - Transfer Summary
 
-    private var routePicker: some View {
-        Picker("Import Route", selection: Binding(
-            get: { transfer.selectedRoute },
-            set: { transfer.selectedRoute = $0 }
-        )) {
-            ForEach(TransferRouteOption.allCases) { route in
-                Text(route.rawValue).tag(route)
+    private var optionsSummaryRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                summaryFields(inRow: true)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2), spacing: 12) {
+                summaryFields(inRow: false)
             }
         }
-        .pickerStyle(.segmented)
+        .padding(.vertical, 2)
     }
-
-    // MARK: - Route Control Card
 
     @ViewBuilder
-    private var routeControlCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: transfer.selectedRoute.symbolName)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 34, height: 34)
-                    .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(transfer.selectedRoute.rawValue)
-                        .font(.headline)
-                    Text(transfer.selectedRoute.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if case .connected(_, _, let battery) = transfer.wifiPhase, let battery {
-                    Label("\(battery)", systemImage: "battery.75")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            switch transfer.selectedRoute {
-            case .wifi:
-                wifiControls
-            case .usb:
-                usbControls
-            case .folder:
-                folderControls
-            case .photos:
-                photosControls
-            }
-
-            Divider().overlay(Color.komaHairline)
-
-            sharedFilterControls
-        }
-        .komaCard(cornerRadius: 20, padding: 16)
+    private func summaryFields(inRow: Bool) -> some View {
+        summaryField("Pull Limit", transfer.lastCountLimit.map { String(localized: "Last \($0)") } ?? String(localized: "All"))
+        if inRow { Spacer(minLength: 14) }
+        summaryField("Wi-Fi Quality", transfer.photoSize == .original ? String(localized: "Original") : String(localized: "Resized"))
+        if inRow { Spacer(minLength: 14) }
+        summaryField("Extra Files", extraFileTypes)
+        if inRow { Spacer(minLength: 14) }
+        summaryField("Auto-Save", transfer.autoSaveToPhotos ? String(localized: "Photos") : String(localized: "Off"))
     }
 
-    private var wifiControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(bleReady ? Color.komaActive : Color.komaWaiting)
-                    .frame(width: 7, height: 7)
-                Text(bleReady
-                     ? "Shared Koma BLE link ready — will wake camera Wi-Fi without disconnecting GPS"
-                     : "Camera BLE not ready — wake camera Wi-Fi manually or connect Bluetooth first")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let creds = transfer.wifiCredentials {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("AP: \(creds.ssid)")
-                            .font(.caption.weight(.semibold).monospaced())
-                        if !creds.password.isEmpty {
-                            Text(revealWifiPassword ? creds.password : String(repeating: "•", count: min(creds.password.count, 12)))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("Open network")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    if !creds.password.isEmpty {
-                        Button(revealWifiPassword ? "Hide" : "Show") {
-                            revealWifiPassword.toggle()
-                        }
-                        .font(.caption.weight(.semibold))
-                        Button {
-                            UIPasteboard.general.string = creds.password
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.caption)
-                        }
-                    }
-                }
-                .padding(10)
-                .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    model.startWifiTransfer(skipBLEWake: false)
-                } label: {
-                    HStack(spacing: 6) {
-                        if transfer.wifiPhase.isBusy {
-                            ProgressView().tint(Color.komaPrimaryButtonFg)
-                        } else {
-                            Image(systemName: "wifi")
-                        }
-                        Text(transfer.wifiPhase.isConnected ? "Refresh Gallery" : "Wake & Connect")
-                    }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!bleReady || transfer.wifiPhase.isBusy)
-
-                Button {
-                    showingManualWifiSheet = true
-                } label: {
-                    Text("Manual")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 16)
-                        .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Picker("Wi-Fi Size", selection: Binding(
-                get: { transfer.photoSize },
-                set: { transfer.updatePhotoSize($0) }
-            )) {
-                Text("Original JPEG").tag(PhotoSize.original)
-                Text("Resized (Fast)").tag(PhotoSize.resized)
-            }
-            .pickerStyle(.segmented)
+    private var extraFileTypes: String {
+        switch (transfer.includeRAW, transfer.includeMovies) {
+        case (true, true): "RAW + MOV"
+        case (true, false): "RAW"
+        case (false, true): "MOV"
+        case (false, false): String(localized: "None")
         }
     }
 
-    private var usbControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Connect your camera via USB-C and set CONNECTION MODE → USB CARD READER to browse and download full .RAF RAWs and JPEGs.")
+    private func summaryField(_ title: LocalizedStringKey, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+    }
 
+    // MARK: - Compact Camera Pull Strip
+
+    private var cameraStrip: some View {
+        HStack(spacing: 12) {
+            stripLeadingIndicator
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stripHeadline)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                if let stripSubtitle {
+                    Text(stripSubtitle)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            stripTrailingAction
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(alignment: .bottom) {
+            if transfer.isImporting {
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(Color.komaActive)
+                        .frame(width: max(12, geo.size.width * transfer.downloadProgress), height: 2.5)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.komaHairline, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var stripLeadingIndicator: some View {
+        ZStack {
+            if transfer.isImporting {
+                ProgressView()
+                    .controlSize(.mini)
+            } else {
+                switch transfer.wifiPhase {
+                case .connectingUSB:
+                    Image(systemName: "cable.connector")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.komaWaiting)
+                        .symbolEffect(.pulse, isActive: true)
+                case .wakingBLE, .joiningWifi, .connectingPTP:
+                    Image(systemName: "wifi")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.komaWaiting)
+                        .symbolEffect(.pulse, isActive: true)
+                default:
+                    Circle()
+                        .fill(stripDotColor)
+                        .frame(width: 8, height: 8)
+                }
+            }
+        }
+        .frame(width: 18, height: 18)
+    }
+
+    private var stripSubtitle: String? {
+        if transfer.isImporting {
+            return transfer.currentFileLabel ?? transfer.statusMessage ?? String(localized: "Importing…")
+        }
+        switch transfer.wifiPhase {
+        case .connectingUSB:
+            return String(localized: "USB CARD READER mode")
+        case .wakingBLE:
+            return String(localized: "BLE handshake")
+        case .joiningWifi:
+            return String(localized: "Camera hotspot")
+        case .connectingPTP:
+            return String(localized: "PTP/IP session")
+        default:
+            if let status = transfer.statusMessage, !status.isEmpty {
+                return status
+            }
+            return nil
+        }
+    }
+
+    private var stripDotColor: Color {
+        if transfer.wifiPhase.isConnected || bleReady { return Color.komaActive }
+        if transfer.wifiPhase.isBusy || transfer.isImporting { return Color.komaWaiting }
+        return Color.secondary.opacity(0.45)
+    }
+
+    private var stripHeadline: String {
+        if transfer.isImporting {
+            return String(localized: "Importing…")
+        }
+        switch transfer.wifiPhase {
+        case .connected(let camName, let count, let battery):
+            let clean = CameraAssetCatalog.modelTitle(forCameraNamed: camName)
+            if let battery { return "\(clean) · \(count) · \(battery)%" }
+            return String(localized: "\(clean) · \(count) items")
+        case .wakingBLE:
+            return String(localized: "\(cameraDisplayModel) · Waking Wi-Fi…")
+        case .joiningWifi(let ssid):
+            return String(localized: "Joining \(ssid)…")
+        case .connectingPTP:
+            return String(localized: "Opening Gallery…")
+        case .connectingUSB:
+            return String(localized: "Waiting for USB-C…")
+        case .failed:
+            return String(localized: "\(cameraDisplayModel) · Retry")
+        case .idle:
+            return bleReady
+                ? String(localized: "\(cameraDisplayModel) · Wi-Fi Ready")
+                : String(localized: "\(cameraDisplayModel) · Offline")
+        }
+    }
+
+    @ViewBuilder
+    private var stripTrailingAction: some View {
+        if transfer.isImporting {
             Button {
-                transfer.connectUSB()
+                transfer.cancelActiveOperation()
+            } label: {
+                Text("Stop")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.komaAlert)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(Color.komaAlert.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        } else if transfer.wifiPhase.isConnected {
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    transfer.disconnectCamera()
+                }
+            } label: {
+                Text("End")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color.komaAlert)
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(Color.komaAlert.opacity(0.12), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.komaAlert.opacity(0.28), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .transition(.scale(scale: 0.92).combined(with: .opacity))
+        } else if transfer.wifiPhase.isBusy {
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    transfer.disconnectCamera()
+                }
             } label: {
                 HStack(spacing: 6) {
-                    if transfer.wifiPhase.isBusy {
-                        ProgressView().tint(Color.komaPrimaryButtonFg)
-                    } else {
-                        Image(systemName: "cable.connector")
-                    }
-                    Text(transfer.wifiPhase.isConnected ? "Reload USB-C Card" : "Connect USB-C Camera")
+                    ProgressView().controlSize(.mini)
+                    Text("Stop")
+                        .font(.system(size: 12, weight: .semibold))
                 }
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(transfer.wifiPhase.isBusy)
-        }
-    }
-
-    private var folderControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Pick an SD card (via USB-C card reader) or any folder in Files to import RAW + JPEG with automatic deduplication and EXIF film-simulation tagging.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Button {
-                showingFolderPicker = true
-            } label: {
-                Label("Choose SD Card / Folder", systemImage: "folder.badge.plus")
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(transfer.isImporting)
-        }
-    }
-
-    private var photosControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            let modelHint = model.camera.reportedModel ?? model.camera.pairedCamera?.name ?? "X100VI"
-            Text("Scans your Apple Photos library for Fujifilm originals (\(CameraAssetCatalog.modelTitle(forCameraNamed: modelHint))) and archives them into Koma with manifest tracking.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Button {
-                transfer.importFromPhotosLibrary(cameraModel: modelHint)
-            } label: {
-                Label("Scan Apple Photos", systemImage: "photo.on.rectangle.angled")
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(transfer.isImporting)
-        }
-    }
-
-    private var sharedFilterControls: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("Fetch Limit")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Menu {
-                    Button("Last 10") { transfer.lastCountLimit = 10 }
-                    Button("Last 30") { transfer.lastCountLimit = 30 }
-                    Button("Last 100") { transfer.lastCountLimit = 100 }
-                    Button("All Photos") { transfer.lastCountLimit = nil }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(transfer.lastCountLimit.map { "Last \($0)" } ?? "All")
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.komaSubtleFill, in: Capsule())
-                }
-            }
-
-            HStack(spacing: 12) {
-                Toggle("Movies", isOn: Binding(
-                    get: { transfer.includeMovies },
-                    set: { transfer.includeMovies = $0 }
-                ))
-                    .font(.caption.weight(.medium))
-                    .tint(.green)
-
-                if transfer.selectedRoute != .wifi {
-                    Toggle("RAW (.RAF)", isOn: Binding(
-                        get: { transfer.includeRAW },
-                        set: { transfer.includeRAW = $0 }
-                    ))
-                        .font(.caption.weight(.medium))
-                        .tint(.green)
-                }
-            }
-        }
-    }
-
-    // MARK: - Banners & Progress
-
-    private func promptBanner(_ text: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "camera.viewfinder")
-                .foregroundStyle(Color.komaWaiting)
-            Text(text)
-                .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
-            Spacer()
-        }
-        .padding(14)
-        .background(Color.komaWaiting.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.komaWaiting.opacity(0.35), lineWidth: 1)
-        )
-    }
-
-    private func errorBanner(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color.komaAlert)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.primary)
-            Spacer()
-        }
-        .padding(14)
-        .background(Color.komaAlert.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.komaAlert.opacity(0.3), lineWidth: 1)
-        )
-    }
-
-    private var statusProgressCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                if transfer.isImporting {
-                    ProgressView()
-                        .controlSize(.small)
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .background(Color.komaSubtleFill, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .transition(.scale(scale: 0.92).combined(with: .opacity))
+        } else if bleReady {
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    transfer.selectedRoute = .wifi
+                    model.startWifiTransfer(skipBLEWake: false)
                 }
-                Text(transfer.currentFileLabel ?? transfer.statusMessage ?? "")
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(2)
-                Spacer()
-                if transfer.isImporting {
-                    Button("Cancel") {
-                        transfer.cancelActiveOperation()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 11.5, weight: .bold))
+                    Text("Pull")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .foregroundStyle(Color.komaPrimaryButtonFg)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(Color.komaPrimaryButtonBg, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .transition(.scale(scale: 0.92).combined(with: .opacity))
+        } else {
+            Button {
+                showingManualWifiSheet = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "wifi")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("Join")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(Color.komaSubtleFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.komaHairline, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .transition(.scale(scale: 0.92).combined(with: .opacity))
+        }
+    }
+
+    // MARK: - Emulsion Filter Chips
+
+    private var emulsionFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                filterChip(title: "All \(allImportedPhotos.count)", dotColor: nil, isSelected: selectedFilmFilter == nil) {
+                    withAnimation(.snappy(duration: 0.2)) { selectedFilmFilter = nil }
+                }
+
+                ForEach(availableFilmFilters, id: \.self) { sim in
+                    let sw = FilmEmulsionStyle.swatch(forLabel: sim)
+                    filterChip(title: sim, dotColor: sw.color, isSelected: selectedFilmFilter == sim) {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            selectedFilmFilter = (selectedFilmFilter == sim) ? nil : sim
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
+    private func filterChip(title: String, dotColor: Color?, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? Color.komaPrimaryButtonFg : Color.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                isSelected ? AnyShapeStyle(Color.komaPrimaryButtonBg) : AnyShapeStyle(Color.komaSurface),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(isSelected ? Color.clear : Color.komaHairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 2-Column Leica Gallery Grid
+
+    private var gallerySection: some View {
+        Group {
+            if allImportedPhotos.isEmpty {
+                emptyGalleryCard
+            } else if filteredImportedPhotos.isEmpty {
+                VStack(spacing: 8) {
+                    Text("No frames match \(selectedFilmFilter ?? "")")
+                        .font(.subheadline.weight(.semibold))
+                    Button("Show All Frames") {
+                        selectedFilmFilter = nil
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.komaAlert)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+                .komaCard(cornerRadius: 22, padding: 16)
+            } else {
+                let columns = [
+                    GridItem(.flexible(), spacing: 11),
+                    GridItem(.flexible(), spacing: 11),
+                ]
+                LazyVGrid(columns: columns, spacing: 14) {
+                    ForEach(filteredImportedPhotos) { photo in
+                        GalleryFrameCard(photo: photo)
+                            .onTapGesture { inspectedPhoto = photo }
+                    }
                 }
             }
-
-            if transfer.isImporting {
-                ProgressView(value: transfer.downloadProgress)
-                    .tint(Color.komaActive)
-            }
         }
-        .komaCard(cornerRadius: 16, padding: 14)
     }
 
-    // MARK: - Live Remote Camera Gallery Grid
+    private var emptyGalleryCard: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(.tertiary)
+
+            Text("No Frames")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                quickSourcePill(String(localized: "USB-C"), symbol: "cable.connector") {
+                    transfer.selectedRoute = .usb
+                    transfer.connectUSB()
+                }
+                quickSourcePill(String(localized: "Folder"), symbol: "folder") {
+                    transfer.selectedRoute = .folder
+                    showingFolderPicker = true
+                }
+                quickSourcePill(String(localized: "Photos"), symbol: "photo.on.rectangle") {
+                    transfer.selectedRoute = .photos
+                    let modelHint = model.camera.reportedModel ?? model.camera.pairedCamera?.name ?? "X100VI"
+                    transfer.importFromPhotosLibrary(cameraModel: modelHint)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 26)
+        .komaCard(cornerRadius: 22, padding: 16)
+    }
+
+    private func quickSourcePill(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.komaSubtleFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.komaHairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Live Remote Camera Grid (Active Session)
 
     private var remoteGallerySection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("On Camera (\(transfer.remoteItems.count))")
-                    .font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text("ON CAMERA")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .tracking(1.2)
+                    .foregroundStyle(.secondary)
+                Text("\(transfer.remoteItems.count)")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color.komaActive)
                 Spacer()
                 Button(transfer.selectedItemIDs.count == transfer.remoteItems.count ? "Clear" : "Select All") {
                     if transfer.selectedItemIDs.count == transfer.remoteItems.count {
@@ -429,12 +595,13 @@ struct TransferView: View {
                 Button {
                     transfer.downloadSelected()
                 } label: {
-                    Label("Import Selected (\(transfer.selectedItemIDs.count))", systemImage: "arrow.down.circle.fill")
+                    Label("Import (\(transfer.selectedItemIDs.count))", systemImage: "arrow.down.circle.fill")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .frame(height: 44)
                         .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .foregroundStyle(Color.komaPrimaryButtonFg)
+                        .opacity(transfer.selectedItemIDs.isEmpty || transfer.isImporting ? 0.45 : 1)
                 }
                 .buttonStyle(.plain)
                 .disabled(transfer.selectedItemIDs.isEmpty || transfer.isImporting)
@@ -444,8 +611,9 @@ struct TransferView: View {
                 } label: {
                     Text("Import All")
                         .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
                         .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -464,72 +632,178 @@ struct TransferView: View {
                         thumbData: transfer.thumbnails[item.id],
                         isSelected: transfer.selectedItemIDs.contains(item.id)
                     )
-                    .onAppear {
-                        transfer.loadThumbnailIfNeeded(for: item)
-                    }
-                    .onTapGesture {
-                        transfer.toggleSelection(item)
-                    }
+                    .onAppear { transfer.loadThumbnailIfNeeded(for: item) }
+                    .onTapGesture { transfer.toggleSelection(item) }
                 }
             }
         }
+        .komaCard(cornerRadius: 22, padding: 14)
     }
 
-    // MARK: - Local Imported Library
+    // MARK: - Contextual Banners
 
-    private var importedLibrarySection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Koma Library")
-                    .font(.headline)
-                Spacer()
-                let total = transfer.importedDays.reduce(0) { $0 + $1.photos.count }
-                Text("\(total) files")
-                    .font(.caption.monospacedDigit())
+    private func wifiCredentialsBar(_ creds: CameraWifiCredentials) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wifi")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.komaActive)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(creds.ssid)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                Text(creds.password.isEmpty
+                     ? "Open Camera AP"
+                     : (revealWifiPassword ? creds.password : String(repeating: "•", count: min(creds.password.count, 14))))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
-
-            if transfer.importedDays.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "photo.stack")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                    Text("No transferred photos yet")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Connect via camera Wi-Fi, USB-C, or pick an SD card folder above. Imported photos appear here with decoded Fujifilm film simulations.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+            Spacer()
+            if !creds.password.isEmpty {
+                Button(revealWifiPassword ? "Hide" : "Reveal") {
+                    revealWifiPassword.toggle()
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 28)
-                .komaCard(cornerRadius: 20, padding: 18)
-            } else {
-                let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
-                ForEach(transfer.importedDays) { group in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(group.day)
-                                .font(.caption.weight(.bold).monospaced())
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(group.photos.count)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                        }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
 
-                        LazyVGrid(columns: columns, spacing: 6) {
-                            ForEach(group.photos) { photo in
-                                ImportedPhotoCell(photo: photo)
-                                    .onTapGesture {
-                                        inspectedPhoto = photo
-                                    }
-                            }
-                        }
+                Button {
+                    UIPasteboard.general.string = creds.password
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(7)
+                        .background(Color.komaSubtleFill, in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.komaHairline, lineWidth: 1))
+    }
+
+    private func promptBanner(_ text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "camera.viewfinder")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.komaWaiting)
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+            Spacer()
+        }
+        .padding(14)
+        .background(Color.komaWaiting.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.komaWaiting.opacity(0.32), lineWidth: 1)
+        )
+    }
+
+    private func errorBanner(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(Color.komaAlert)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.primary)
+            Spacer()
+        }
+        .padding(14)
+        .background(Color.komaAlert.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.komaAlert.opacity(0.28), lineWidth: 1)
+        )
+    }
+
+    private var progressBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if transfer.isImporting {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Circle().fill(Color.komaActive).frame(width: 6.5, height: 6.5)
+                }
+                Text(transfer.currentFileLabel ?? transfer.statusMessage ?? "")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .lineLimit(2)
+                Spacer()
+                if transfer.isImporting {
+                    Button("Cancel") { transfer.cancelActiveOperation() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.komaAlert)
+                }
+            }
+            if transfer.isImporting {
+                ProgressView(value: transfer.downloadProgress)
+                    .tint(Color.komaActive)
+            }
+        }
+        .komaCard(cornerRadius: 16, padding: 14)
+    }
+
+    // MARK: - Transfer Options Sheet (Clean native menu rows, zero nested capsules)
+
+    private var transferOptionsSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Transfer") {
+                    Picker("Pull Limit", selection: Binding(
+                        get: { transfer.lastCountLimit ?? 0 },
+                        set: { transfer.lastCountLimit = ($0 == 0) ? nil : $0 }
+                    )) {
+                        Text("Last 10").tag(10)
+                        Text("Last 30").tag(30)
+                        Text("Last 100").tag(100)
+                        Text("All").tag(0)
                     }
+                    .pickerStyle(.menu)
+
+                    Picker("Wi-Fi Quality", selection: Binding(
+                        get: { transfer.photoSize },
+                        set: { transfer.updatePhotoSize($0) }
+                    )) {
+                        Text("Original").tag(PhotoSize.original)
+                        Text("Resized").tag(PhotoSize.resized)
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                Section("Files") {
+                    Toggle("Include RAW", isOn: Binding(
+                        get: { transfer.includeRAW },
+                        set: { transfer.includeRAW = $0 }
+                    ))
+                    .tint(.green)
+
+                    Toggle("Include Movies", isOn: Binding(
+                        get: { transfer.includeMovies },
+                        set: { transfer.includeMovies = $0 }
+                    ))
+                    .tint(.green)
+
+                    Toggle("Auto-Save to Photos", isOn: Binding(
+                        get: { transfer.autoSaveToPhotos },
+                        set: { transfer.autoSaveToPhotos = $0 }
+                    ))
+                    .tint(.green)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(KomaBackground())
+            .navigationTitle("Transfer Options")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showingOptionsSheet = false }
+                        .fontWeight(.semibold)
                 }
             }
         }
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
     }
 
     // MARK: - Manual Wi-Fi Sheet
@@ -537,20 +811,17 @@ struct TransferView: View {
     private var manualWifiSheet: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("Camera Wi-Fi SSID (optional if already joined)", text: $manualSSID)
+                Section("Camera Wi-Fi") {
+                    TextField("SSID (optional if joined)", text: $manualSSID)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                    SecureField("WPA2 Password (leave blank for open AP)", text: $manualPassword)
-                } header: {
-                    Text("Direct Wi-Fi Connect")
-                } footer: {
-                    Text("Leave SSID blank if your iPhone is already connected to the camera's Wi-Fi network in iOS Settings.")
+                    SecureField("Password (optional)", text: $manualPassword)
                 }
 
                 Section {
-                    Button("Connect to Camera Gallery") {
+                    Button("Connect") {
                         showingManualWifiSheet = false
+                        transfer.selectedRoute = .wifi
                         model.startWifiTransfer(
                             skipBLEWake: true,
                             manualSSID: manualSSID.isEmpty ? nil : manualSSID,
@@ -560,6 +831,8 @@ struct TransferView: View {
                     .font(.headline)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(KomaBackground())
             .navigationTitle("Manual Wi-Fi")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -568,10 +841,116 @@ struct TransferView: View {
                 }
             }
         }
+        .presentationDetents([.medium])
     }
 }
 
-// MARK: - Thumbnail Cells
+// MARK: - 2-Column Leica Frame Card
+
+private struct GalleryFrameCard: View {
+    let photo: ImportedPhoto
+    @State private var preview: UIImage?
+
+    private var stemName: String {
+        (photo.fileName as NSString).deletingPathExtension
+    }
+
+    private var exifCaption: String {
+        if let exif = photo.exif {
+            var parts: [String] = []
+            if let exp = exif.exposureTime, exp > 0 {
+                parts.append(exp < 1 ? "1/\(Int((1 / exp).rounded()))" : String(format: "%.1fs", exp))
+            }
+            if let f = exif.fNumber {
+                let formatted = f.truncatingRemainder(dividingBy: 1) == 0
+                    ? String(format: "f/%.0f", f)
+                    : String(format: "f/%.1f", f)
+                parts.append(formatted)
+            }
+            if !parts.isEmpty { return parts.joined(separator: " · ") }
+        }
+        return ByteCountFormatter.string(fromByteCount: Int64(photo.fileSize), countStyle: .file)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .bottomLeading) {
+                GeometryReader { geo in
+                    if let preview {
+                        Image(uiImage: preview)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                    } else {
+                        Rectangle()
+                            .fill(Color.komaSurface)
+                            .overlay {
+                                Image(systemName: photo.kind == .movie ? "video.fill" : "photo")
+                                    .foregroundStyle(.tertiary)
+                            }
+                    }
+                }
+                .aspectRatio(4 / 3, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.komaHairline, lineWidth: 0.75)
+                )
+
+                if let sim = photo.filmSimulationLabel {
+                    let sw = FilmEmulsionStyle.swatch(forLabel: sim)
+                    HStack(spacing: 4) {
+                        Circle().fill(sw.color).frame(width: 5.5, height: 5.5)
+                        Text(sw.code)
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 3.5)
+                    .background(Color.black.opacity(0.68), in: Capsule())
+                    .padding(7)
+                } else if photo.kind == .raw {
+                    Text("RAF")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 3.5)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .padding(7)
+                }
+            }
+
+            HStack(spacing: 4) {
+                Text(stemName)
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(exifCaption)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 2)
+        }
+        .task(id: photo.id) {
+            guard preview == nil else { return }
+            let url = photo.thumbnailURL ?? photo.url
+            let kind = photo.kind
+            preview = await Task.detached(priority: .utility) { () -> UIImage? in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                if kind == .raw, let range = ExifReader.rafEmbeddedJPEG(data) {
+                    return UIImage(data: data.subdata(in: range))
+                }
+                return UIImage(data: data)
+            }.value
+        }
+    }
+}
+
+// MARK: - Remote Camera Thumbnail Cell
 
 private struct RemoteThumbCell: View {
     let item: ImportItem
@@ -589,14 +968,15 @@ private struct RemoteThumbCell: View {
                         .clipped()
                 } else {
                     Rectangle()
-                        .fill(Color.komaSurface)
+                        .fill(Color.komaSubtleFill)
                         .overlay {
                             VStack(spacing: 4) {
                                 Image(systemName: item.kind == .movie ? "video.fill" : "photo")
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Text(item.name)
-                                    .font(.system(size: 9, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 8.5, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
                                     .lineLimit(1)
                             }
                             .padding(4)
@@ -610,10 +990,9 @@ private struct RemoteThumbCell: View {
                     .strokeBorder(isSelected ? Color.komaActive : Color.komaHairline, lineWidth: isSelected ? 2 : 0.75)
             )
 
-            // Kind badge
             if item.kind == .raw || item.kind == .movie {
-                Text(item.kind == .raw ? "RAW" : "MOV")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                Text(item.kind == .raw ? "RAF" : "MOV")
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
@@ -623,7 +1002,7 @@ private struct RemoteThumbCell: View {
             }
 
             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(isSelected ? Color.komaActive : Color.white.opacity(0.85))
                 .shadow(color: .black.opacity(0.45), radius: 2)
                 .padding(6)
@@ -631,73 +1010,7 @@ private struct RemoteThumbCell: View {
     }
 }
 
-private struct ImportedPhotoCell: View {
-    let photo: ImportedPhoto
-    @State private var preview: UIImage?
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            GeometryReader { geo in
-                if let preview {
-                    Image(uiImage: preview)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                } else {
-                    Rectangle()
-                        .fill(Color.komaSurface)
-                        .overlay {
-                            Image(systemName: photo.kind == .movie ? "video.fill" : "photo")
-                                .foregroundStyle(.secondary)
-                        }
-                }
-            }
-            .aspectRatio(1, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.komaHairline, lineWidth: 0.75)
-            )
-
-            if let sim = photo.filmSimulationLabel {
-                Text(sim)
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.68), in: Capsule())
-                    .padding(4)
-            } else if photo.kind == .raw {
-                Text("RAF")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.68), in: Capsule())
-                    .padding(4)
-            }
-        }
-        .task(id: photo.id) {
-            guard preview == nil else { return }
-            let url = photo.thumbnailURL ?? photo.url
-            let kind = photo.kind
-            let img = await Task.detached(priority: .utility) { () -> UIImage? in
-                if let data = try? Data(contentsOf: url) {
-                    if kind == .raw, let range = ExifReader.rafEmbeddedJPEG(data) {
-                        return UIImage(data: data.subdata(in: range))
-                    }
-                    return UIImage(data: data)
-                }
-                return nil
-            }.value
-            preview = img
-        }
-    }
-}
-
-// MARK: - Imported Photo EXIF & Film Simulation Inspector Sheet
+// MARK: - Photo Telemetry Sheet
 
 private struct ImportedPhotoDetailSheet: View {
     @EnvironmentObject private var model: AppModel
@@ -727,16 +1040,19 @@ private struct ImportedPhotoDetailSheet: View {
                                 .overlay { ProgressView() }
                         }
 
-                        // Film simulation hero pill + filename
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 if let sim = photo.filmSimulationLabel {
-                                    Text(sim)
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(Color.komaPrimaryButtonFg)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Color.komaPrimaryButtonBg, in: Capsule())
+                                    let sw = FilmEmulsionStyle.swatch(forLabel: sim)
+                                    HStack(spacing: 6) {
+                                        Circle().fill(sw.color).frame(width: 7, height: 7)
+                                        Text(sim)
+                                            .font(.caption.weight(.bold))
+                                    }
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.komaSubtleFill, in: Capsule())
                                 }
                                 Text(photo.kind.rawValue.uppercased())
                                     .font(.caption2.weight(.semibold).monospaced())
@@ -752,16 +1068,19 @@ private struct ImportedPhotoDetailSheet: View {
 
                             Text(photo.fileName)
                                 .font(.headline.monospaced())
-                            if let cam = photo.cameraModel {
-                                Text(cam)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+
+                            if let exif = photo.exif {
+                                KomaTelemetryWell(cells: [
+                                    .init(label: "SHUTTER", value: exif.exposureTime.map { $0 < 1 ? "1/\(Int((1 / $0).rounded()))s" : String(format: "%.1fs", $0) } ?? "—"),
+                                    .init(label: "APERTURE", value: exif.fNumber.map { String(format: "f/%.1f", $0) } ?? "—"),
+                                    .init(label: "ISO", value: exif.iso.map { "\($0)" } ?? "—"),
+                                ])
                             }
                         }
-                        .komaCard(cornerRadius: 18, padding: 14)
+                        .komaCard(cornerRadius: 20, padding: 14)
 
-                        if let exif = photo.exif {
-                            exifCard(exif)
+                        if let exif = photo.exif, let fuji = exif.fuji {
+                            fujiMakerNoteCard(fuji)
                         }
 
                         HStack(spacing: 10) {
@@ -773,30 +1092,40 @@ private struct ImportedPhotoDetailSheet: View {
                                     }
                                 } label: {
                                     Label(savedBanner ? "Saved" : "Save to Photos", systemImage: savedBanner ? "checkmark" : "square.and.arrow.down")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 48)
+                                        .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        .foregroundStyle(Color.komaPrimaryButtonFg)
                                 }
-                                .buttonStyle(PrimaryButtonStyle())
+                                .buttonStyle(.plain)
                             }
 
                             ShareLink(item: photo.url) {
                                 Label("Share", systemImage: "square.and.arrow.up")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 48)
+                                    .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.komaHairline, lineWidth: 1))
                             }
-                            .buttonStyle(GlassButtonStyle(prominent: false))
+                            .buttonStyle(.plain)
                         }
 
                         Button(role: .destructive) {
                             model.transfer.deleteImportedPhoto(photo)
                             dismiss()
                         } label: {
-                            Label("Delete from Koma Library", systemImage: "trash")
-                                .font(.subheadline.weight(.semibold))
+                            Label("Delete from Koma", systemImage: "trash")
+                                .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
+                                .padding(.vertical, 10)
                         }
                     }
                     .padding(18)
                 }
             }
-            .navigationTitle("Photo Telemetry")
+            .navigationTitle("Frame Telemetry")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -817,41 +1146,28 @@ private struct ImportedPhotoDetailSheet: View {
         }
     }
 
-    private func exifCard(_ exif: ExifInfo) -> some View {
+    private func fujiMakerNoteCard(_ fuji: FujiMakerNote) -> some View {
         let rows: [(String, String)] = {
             var list: [(String, String)] = []
-            if let t = exif.captured { list.append(("Captured", t.iso)) }
-            if let exp = exif.exposureTime {
-                let text = exp < 1 ? "1/\(Int((1 / exp).rounded()))s" : String(format: "%.1fs", exp)
-                list.append(("Shutter", text))
+            if let dr = fuji.dynamicRange { list.append(("Dynamic Range", "DR\(dr)")) }
+            if let wb = fuji.whiteBalance {
+                let shift = fuji.wbShift.map { " (R\($0.red >= 0 ? "+\($0.red)" : "\($0.red)") B\($0.blue >= 0 ? "+\($0.blue)" : "\($0.blue)"))" } ?? ""
+                list.append(("White Balance", wb + shift))
             }
-            if let f = exif.fNumber { list.append(("Aperture", String(format: "f/%.1f", f))) }
-            if let iso = exif.iso { list.append(("ISO", "\(iso)")) }
-            if let w = exif.pixelWidth, let h = exif.pixelHeight { list.append(("Dimensions", "\(w) × \(h)")) }
-
-            if let fuji = exif.fuji {
-                if let dr = fuji.dynamicRange { list.append(("Dynamic Range", "DR\(dr)")) }
-                if let wb = fuji.whiteBalance {
-                    let shift = fuji.wbShift.map { " (R\($0.red >= 0 ? "+\($0.red)" : "\($0.red)") B\($0.blue >= 0 ? "+\($0.blue)" : "\($0.blue)"))" } ?? ""
-                    list.append(("White Balance", wb + shift))
-                }
-                if let hi = fuji.highlight { list.append(("Highlight", String(format: "%+.1f", hi))) }
-                if let sh = fuji.shadow { list.append(("Shadow", String(format: "%+.1f", sh))) }
-                if let g = fuji.grainStrength {
-                    list.append(("Grain", g + (fuji.grainSize.map { " · \($0)" } ?? "")))
-                }
-                if let cc = fuji.colorChrome { list.append(("Color Chrome", cc)) }
-                if let ccb = fuji.colorChromeFXBlue { list.append(("FX Blue", ccb)) }
-                if let cl = fuji.clarity { list.append(("Clarity", "\(cl >= 0 ? "+\(cl)" : "\(cl)")")) }
-                if let shType = fuji.shutterUsed { list.append(("Shutter Type", shType)) }
-                if let af = fuji.focusModeDetail { list.append(("Focus", af)) }
-            }
+            if let hi = fuji.highlight { list.append(("Highlight", String(format: "%+.1f", hi))) }
+            if let sh = fuji.shadow { list.append(("Shadow", String(format: "%+.1f", sh))) }
+            if let g = fuji.grainStrength { list.append(("Grain", g + (fuji.grainSize.map { " · \($0)" } ?? ""))) }
+            if let cc = fuji.colorChrome { list.append(("Color Chrome", cc)) }
+            if let ccb = fuji.colorChromeFXBlue { list.append(("FX Blue", ccb)) }
+            if let cl = fuji.clarity { list.append(("Clarity", "\(cl >= 0 ? "+\(cl)" : "\(cl)")")) }
+            if let st = fuji.shutterUsed { list.append(("Shutter Type", st)) }
             return list
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Fujifilm EXIF & Recipe")
-                .font(.caption.weight(.semibold))
+            Text("RECIPE TELEMETRY")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(1.0)
                 .foregroundStyle(.secondary)
 
             ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
@@ -862,13 +1178,12 @@ private struct ImportedPhotoDetailSheet: View {
                     Spacer()
                     Text(row.1)
                         .font(.caption.weight(.semibold).monospaced())
-                        .foregroundStyle(.primary)
                 }
                 if idx < rows.count - 1 {
                     Divider().overlay(Color.komaHairline)
                 }
             }
         }
-        .komaCard(cornerRadius: 18, padding: 14)
+        .komaCard(cornerRadius: 20, padding: 14)
     }
 }

@@ -3,7 +3,7 @@
 //  Koma
 //
 //  The "Camera" tab: Fujifilm camera showcase stage, live BLE status pill,
-//  quick Wi-Fi transfer jump, and bottom-anchored 1:1 Square Hero Map Card.
+//  and bottom-anchored 1:1 Square Hero Map Card.
 //
 
 import CoreLocation
@@ -23,35 +23,56 @@ struct HomeView: View {
     private var state: CameraConnectionState { model.camera.state }
 
     var body: some View {
-        ZStack {
-            KomaBackground()
+        NavigationStack {
+            ZStack {
+                KomaBackground()
 
-            VStack(spacing: 12) {
-                header
-                    .padding(.top, 10)
+                VStack(spacing: 10) {
+                    Spacer(minLength: 4)
 
-                Spacer(minLength: 4)
+                    CameraModelStageView(
+                        pairedCamera: paired,
+                        state: state,
+                        accentTint: status.tint
+                    )
 
-                CameraModelStageView(
-                    pairedCamera: paired,
-                    state: state,
-                    accentTint: status.tint
-                )
+                    Spacer(minLength: 6)
 
-                if paired != nil {
-                    quickActionStrip
+                    if let banner = permissionBanner {
+                        banner
+                    }
+
+                    heroGeoArea
                 }
-
-                Spacer(minLength: 6)
-
-                if let banner = permissionBanner {
-                    banner
-                }
-
-                heroGeoArea
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 16)
+            .komaNavTitle {
+                if let paired {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        BrandWordmarkView(size: 14.5)
+                            .alignmentGuide(.firstTextBaseline) { d in d[.bottom] }
+                            .fixedSize()
+                        Text(CameraAssetCatalog.modelTitle(for: paired))
+                            .font(.system(size: 21, weight: .bold))
+                            .tracking(-0.3)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text("Koma")
+                        .font(.system(size: 24, weight: .bold))
+                        .tracking(-0.4)
+                        .foregroundStyle(.primary)
+                }
+            }
+            .toolbar {
+                if #unavailable(iOS 26.0) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        statusAndLinkPill
+                    }
+                }
+            }
         }
         .sheet(isPresented: $showingPairing) { PairingView() }
         .sheet(isPresented: $showingMapDetail) {
@@ -66,137 +87,39 @@ struct HomeView: View {
         }
     }
 
-    // MARK: Top Header
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                if let paired {
-                    BrandWordmarkView(size: 11)
-
-                    Text(CameraAssetCatalog.modelTitle(for: paired))
-                        .font(.system(size: 28, weight: .bold))
-                        .tracking(-0.4)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                } else {
-                    Text("Koma")
-                        .font(.system(size: 30, weight: .bold))
-                        .tracking(-0.5)
-                        .foregroundStyle(.primary)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            statusAndLinkPill
-        }
-    }
+    // MARK: Toolbar Status Pill
 
     @ViewBuilder
     private var statusAndLinkPill: some View {
-        if let paired {
-            VStack(alignment: .center, spacing: 5) {
-                HStack(spacing: 7) {
-                    statusDot
-                    Text(status.shortTitle)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                }
-
-                HStack(spacing: 8) {
-                    if bluetoothActive {
-                        BluetoothGlyph(size: 12.5)
-                            .foregroundStyle(Color.primary.opacity(0.75))
-                            .accessibilityLabel("Bluetooth active")
-                    } else {
-                        Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(state == .disconnected ? Color.komaWaiting : Color.secondary)
-                            .accessibilityLabel("Bluetooth disconnected")
-                    }
-
-                    if paired.fujifilmVariant != .basic {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(state == .ready ? Color.komaActive : Color.secondary.opacity(0.6))
-                            .accessibilityLabel("Secure BLE link")
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(
-                state == .disconnected ? Color.komaWaiting.opacity(0.12) : Color.komaSurface,
-                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(
-                    (state == .ready || state == .disconnected) ? status.tint.opacity(0.42) : Color.komaHairline,
-                    lineWidth: 1
-                )
-            )
-            .animation(.easeInOut(duration: 0.2), value: status.shortTitle)
-        } else {
-            HStack(spacing: 7) {
-                statusDot
-                Text(status.shortTitle)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(Color.komaSurface, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.komaHairline, lineWidth: 1))
-        }
-    }
-
-    private var quickActionStrip: some View {
-        HStack(spacing: 10) {
-            Button {
-                selection = .transfer
-                if state == .ready, !model.transfer.wifiPhase.isConnected, !model.transfer.wifiPhase.isBusy {
-                    model.startWifiTransfer()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "wifi")
-                        .font(.caption.weight(.semibold))
-                    Text("Transfer Photos")
-                        .font(.caption.weight(.semibold))
-                }
+        HStack(spacing: 6) {
+            statusDot
+            Text(status.shortTitle)
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(Color.komaHairline, lineWidth: 1)
-                )
-            }
-            .buttonStyle(CardPressStyle())
 
-            Button {
-                selection = .studio
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "film.stack")
-                        .font(.caption.weight(.semibold))
-                    Text("Studio & Recipes")
-                        .font(.caption.weight(.semibold))
+            if let paired {
+                if bluetoothActive {
+                    BluetoothGlyph(size: 11.5)
+                        .foregroundStyle(Color.primary.opacity(0.75))
+                        .accessibilityLabel(String(localized: "Bluetooth active"))
+                } else {
+                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(state == .disconnected ? Color.komaWaiting : Color.secondary)
+                        .accessibilityLabel(String(localized: "Bluetooth disconnected"))
                 }
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(Color.komaHairline, lineWidth: 1)
-                )
+
+                if paired.fujifilmVariant != .basic {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(state == .ready ? Color.komaActive : Color.secondary.opacity(0.6))
+                        .accessibilityLabel(String(localized: "Secure BLE link"))
+                }
             }
-            .buttonStyle(CardPressStyle())
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .animation(.easeInOut(duration: 0.2), value: status.shortTitle)
     }
 
     private var bluetoothActive: Bool {
@@ -319,7 +242,7 @@ struct HomeView: View {
                             Image(systemName: "mappin.and.ellipse")
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(Color.komaActive)
-                            Text(model.location.placeName ?? "Acquiring place…")
+                            Text(model.location.placeName ?? String(localized: "Acquiring place…"))
                                 .font(.system(size: 19, weight: .bold))
                                 .tracking(-0.2)
                                 .foregroundStyle(.primary)
@@ -358,7 +281,7 @@ struct HomeView: View {
                     accuracy: loc.horizontalAccuracy,
                     accentTint: Color.komaWaiting,
                     isMuted: true,
-                    offlineBannerText: "Camera Away · Last Location"
+                    offlineBannerText: String(localized: "Camera Away · Last Location")
                 ) {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -683,44 +606,44 @@ private struct StatusPresentation {
     init(_ state: CameraConnectionState, hasCamera: Bool) {
         switch state {
         case .ready:
-            title = "Tagging Photos"
-            shortTitle = "Tagging"
-            detail = "Writing GPS into every shot"
+            title = String(localized: "Tagging Photos")
+            shortTitle = String(localized: "Tagging")
+            detail = String(localized: "Writing GPS into every shot")
             tint = .komaActive
         case .searching, .connecting:
-            title = "Looking for Camera"
-            shortTitle = "Searching"
-            detail = "Turn the camera on and keep it nearby"
+            title = String(localized: "Looking for Camera")
+            shortTitle = String(localized: "Searching")
+            detail = String(localized: "Turn the camera on and keep it nearby")
             tint = .komaWaiting
         case .handshaking:
-            title = "Connecting"
-            shortTitle = "Connecting"
-            detail = "Negotiating with the camera…"
+            title = String(localized: "Connecting")
+            shortTitle = String(localized: "Connecting")
+            detail = String(localized: "Negotiating with the camera…")
             tint = .komaWaiting
         case .disconnected:
-            title = "Camera Away"
-            shortTitle = "Away"
-            detail = "Will reconnect automatically when in range"
+            title = String(localized: "Camera Away")
+            shortTitle = String(localized: "Away")
+            detail = String(localized: "Will reconnect automatically when in range")
             tint = .komaWaiting
         case .paused:
-            title = "Paused"
-            shortTitle = "Paused"
-            detail = "Koma is off"
+            title = String(localized: "Paused")
+            shortTitle = String(localized: "Paused")
+            detail = String(localized: "Koma is off")
             tint = Color(white: 0.50)
         case .bluetoothOff:
-            title = "Bluetooth Off"
-            shortTitle = "BT Off"
-            detail = "Turn on Bluetooth in Control Center to connect"
+            title = String(localized: "Bluetooth Off")
+            shortTitle = String(localized: "BT Off")
+            detail = String(localized: "Turn on Bluetooth in Control Center to connect")
             tint = .komaAlert
         case .unauthorized:
-            title = "Bluetooth Blocked"
-            shortTitle = "Blocked"
-            detail = "Allow Bluetooth access for Koma in Settings"
+            title = String(localized: "Bluetooth Blocked")
+            shortTitle = String(localized: "Blocked")
+            detail = String(localized: "Allow Bluetooth access for Koma in Settings")
             tint = .komaAlert
         case .noCamera:
-            title = hasCamera ? "Starting…" : "Ready to Pair"
-            shortTitle = hasCamera ? "Starting" : "Not Paired"
-            detail = hasCamera ? "Restoring your camera connection" : "Pair a camera to begin"
+            title = hasCamera ? String(localized: "Starting…") : String(localized: "Ready to Pair")
+            shortTitle = hasCamera ? String(localized: "Starting") : String(localized: "Not Paired")
+            detail = hasCamera ? String(localized: "Restoring your camera connection") : String(localized: "Pair a camera to begin")
             tint = hasCamera ? .komaWaiting : Color(white: 0.55)
         }
     }

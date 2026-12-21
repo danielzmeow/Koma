@@ -22,7 +22,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
+                Section("Status") {
                     Toggle("Koma Active", isOn: $backgroundActive)
                         .tint(.green)
                         .onChange(of: backgroundActive) { _, value in
@@ -35,10 +35,6 @@ struct SettingsView: View {
                                 backgroundActive = value
                             }
                         }
-                } header: {
-                    Text("Status")
-                } footer: {
-                    Text("When off, Koma stands down — no Bluetooth, no location — until you turn it back on. While on, location runs only when your camera is connected; reconnection is handled by CoreBluetooth.")
                 }
 
                 Section("Location") {
@@ -80,13 +76,9 @@ struct SettingsView: View {
                     }
                 }
 
-                Section {
+                Section("Identity") {
                     TextField("Name shown on camera", text: $identityName)
                         .onSubmit { PairedCameraStore.identityName = identityName }
-                } header: {
-                    Text("Identity")
-                } footer: {
-                    Text("Used for both Bluetooth registration and Wi-Fi PTP/IP client handshake.")
                 }
 
                 Section {
@@ -98,7 +90,41 @@ struct SettingsView: View {
                 } header: {
                     Text("Experimental")
                 } footer: {
-                    Text("Carries GPS speed in the spare packet bytes. Only some bodies read it.")
+                    Text("Supported by select cameras only.")
+                }
+
+                Section("Acknowledgements") {
+                    Link(destination: URL(string: "https://github.com/missuo/Koko")!) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Koko")
+                                    .foregroundStyle(.primary)
+                                Text("BLE Geotagging & Live Activity")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+
+                    Link(destination: URL(string: "https://github.com/maam00/fujikit")!) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("FujiKit")
+                                    .foregroundStyle(.primary)
+                                Text("Wi-Fi / USB-C Transfer & Studio SDK")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                 }
 
                 Section("About") {
@@ -109,7 +135,7 @@ struct SettingsView: View {
             }
             .scrollContentBackground(.hidden)
             .background(KomaBackground())
-            .navigationTitle("Settings")
+            .komaNavTitle("Settings")
         }
         .onDisappear { PairedCameraStore.identityName = identityName }
         .confirmationDialog(
@@ -128,21 +154,23 @@ struct SettingsView: View {
 
     private var authorizationLabel: String {
         switch model.location.authorization {
-        case .authorizedAlways: return "Always"
-        case .authorizedWhenInUse: return "While Using"
-        case .denied: return "Denied"
-        case .restricted: return "Restricted"
-        case .notDetermined: return "Not Set"
-        @unknown default: return "Unknown"
+        case .authorizedAlways: return String(localized: "Always")
+        case .authorizedWhenInUse: return String(localized: "While Using")
+        case .denied: return String(localized: "Denied")
+        case .restricted: return String(localized: "Restricted")
+        case .notDetermined: return String(localized: "Not Set")
+        @unknown default: return String(localized: "Unknown")
         }
     }
 
     private var locationActionTitle: String {
         switch model.location.authorization {
-        case .denied, .restricted: return "Open Settings"
+        case .denied, .restricted: return String(localized: "Open Settings")
         case .authorizedWhenInUse:
-            return PairedCameraStore.hasAskedAlways ? "Allow Always in Settings" : "Allow Always"
-        default: return "Grant Access"
+            return PairedCameraStore.hasAskedAlways
+                ? String(localized: "Allow Always in Settings")
+                : String(localized: "Allow Always")
+        default: return String(localized: "Grant Access")
         }
     }
 

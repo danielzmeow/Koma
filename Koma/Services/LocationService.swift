@@ -41,7 +41,14 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     func requestAuthorization() {
-        manager.requestAlwaysAuthorization()
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse:
+            manager.requestAlwaysAuthorization()
+        default:
+            break
+        }
     }
 
     /// Begin delivering fixes. Idempotent — safe to call whenever the camera

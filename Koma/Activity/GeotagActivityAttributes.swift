@@ -21,13 +21,13 @@ public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendabl
 
     public var label: String {
         switch self {
-        case .ready: return "Tagging"
-        case .searching: return "Searching"
-        case .connecting: return "Connecting"
-        case .disconnected: return "Away"
-        case .bluetoothOff: return "BT Off"
-        case .unauthorized: return "Blocked"
-        case .paused: return "Paused"
+        case .ready: return String(localized: "Tagging")
+        case .searching: return String(localized: "Searching")
+        case .connecting: return String(localized: "Connecting")
+        case .disconnected: return String(localized: "Away")
+        case .bluetoothOff: return String(localized: "BT Off")
+        case .unauthorized: return String(localized: "Blocked")
+        case .paused: return String(localized: "Paused")
         }
     }
 
@@ -68,13 +68,13 @@ public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendabl
 
     public var fallbackHint: String {
         switch self {
-        case .ready: return "Locating…"
-        case .searching: return "Looking for camera…"
-        case .connecting: return "Negotiating geotag link…"
-        case .disconnected: return "Camera out of range"
-        case .bluetoothOff: return "Turn on Bluetooth in Control Center"
-        case .unauthorized: return "Allow Bluetooth access in Settings"
-        case .paused: return "Geotagging paused"
+        case .ready: return String(localized: "Locating…")
+        case .searching: return String(localized: "Looking for camera…")
+        case .connecting: return String(localized: "Negotiating geotag link…")
+        case .disconnected: return String(localized: "Camera out of range")
+        case .bluetoothOff: return String(localized: "Turn on Bluetooth in Control Center")
+        case .unauthorized: return String(localized: "Allow Bluetooth access in Settings")
+        case .paused: return String(localized: "Geotagging paused")
         }
     }
 

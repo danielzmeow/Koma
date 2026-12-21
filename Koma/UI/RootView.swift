@@ -15,6 +15,10 @@ enum KomaTab: Hashable {
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @State private var selection: KomaTab = .camera
+    @State private var showingPairingSheet = false
+    @State private var showingManualWifiSheet = false
+    @State private var manualSSID = ""
+    @State private var manualPassword = ""
     #if DEBUG
     @State private var debugColorScheme: ColorScheme? = nil
     #endif
@@ -25,10 +29,53 @@ struct RootView: View {
             cameraView: HomeView(selection: $selection),
             transferView: TransferView(),
             studioView: StudioView(),
-            settingsView: SettingsView()
+            settingsView: SettingsView(),
+            accessoryView: CameraStatusAccessoryBar(
+                selection: $selection,
+                onOpenManualWifi: { showingManualWifiSheet = true },
+                onOpenPairing: { showingPairingSheet = true }
+            )
+            .environmentObject(model)
         )
         .ignoresSafeArea()
         .tint(.primary)
+        .sheet(isPresented: $showingPairingSheet) {
+            PairingView()
+        }
+        .sheet(isPresented: $showingManualWifiSheet) {
+            NavigationStack {
+                Form {
+                    Section("Camera Wi-Fi") {
+                        TextField("SSID (optional if joined)", text: $manualSSID)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        SecureField("Password (optional)", text: $manualPassword)
+                    }
+                    Section {
+                        Button("Connect") {
+                            showingManualWifiSheet = false
+                            model.transfer.selectedRoute = .wifi
+                            model.startWifiTransfer(
+                                skipBLEWake: true,
+                                manualSSID: manualSSID.isEmpty ? nil : manualSSID,
+                                manualPassword: manualPassword
+                            )
+                        }
+                        .font(.headline)
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .background(KomaBackground())
+                .navigationTitle("Manual Wi-Fi")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showingManualWifiSheet = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
         .onOpenURL { url in
             guard url.scheme == "koma" else { return }
             switch url.host {
@@ -85,6 +132,18 @@ struct RootView: View {
                 }
             }
             Section("Actions") {
+                Button {
+                    if model.transfer.hasSampleFrames {
+                        model.transfer.clearSampleFrames()
+                    } else {
+                        model.transfer.loadSampleFrames()
+                    }
+                } label: {
+                    Label(
+                        model.transfer.hasSampleFrames ? "Clear Sample Frames" : "Load Sample Frames (6)",
+                        systemImage: model.transfer.hasSampleFrames ? "photo.badge.minus" : "photo.stack"
+                    )
+                }
                 Button {
                     model.debugTriggerSyncPulse()
                 } label: {
