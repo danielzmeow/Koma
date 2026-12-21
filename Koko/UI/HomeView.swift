@@ -94,56 +94,64 @@ struct HomeView: View {
         }
     }
 
-    /// Compact HIG pill combining live connection state with icon-only link
-    /// indicators (Bluetooth glyph + Secure shield) instead of verbose text.
+    /// Two-row camera-instrument status tile balanced in height with the leading
+    /// brand + model header (larger primary status row + clean icon row below).
+    @ViewBuilder
     private var statusAndLinkPill: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                statusDot
-                Text(status.shortTitle)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-            }
+        if let paired {
+            VStack(alignment: .center, spacing: 5) {
+                HStack(spacing: 7) {
+                    statusDot
+                    Text(status.shortTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                }
 
-            if let paired {
-                Rectangle()
-                    .fill(Color.kokoHairline)
-                    .frame(width: 1, height: 12)
-
-                HStack(spacing: 5) {
+                HStack(spacing: 8) {
                     if bluetoothActive {
-                        BluetoothGlyph(size: 11)
-                            .foregroundStyle(Color.primary.opacity(0.85))
+                        BluetoothGlyph(size: 12.5)
+                            .foregroundStyle(Color.primary.opacity(0.75))
                             .accessibilityLabel("Bluetooth active")
                     } else {
                         Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(state == .disconnected ? Color.kokoWaiting : Color.secondary)
                             .accessibilityLabel("Bluetooth disconnected")
                     }
 
                     if paired.brand == .fujifilm && paired.fujifilmVariant != .basic {
                         Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(state == .ready ? Color.kokoActive : Color.secondary.opacity(0.6))
                             .accessibilityLabel("Secure BLE link")
                     }
                 }
             }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background(
-            state == .disconnected ? Color.kokoWaiting.opacity(0.12) : Color.kokoSurface,
-            in: Capsule()
-        )
-        .overlay(
-            Capsule().strokeBorder(
-                (state == .ready || state == .disconnected) ? status.tint.opacity(0.40) : Color.kokoHairline,
-                lineWidth: 1
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(
+                state == .disconnected ? Color.kokoWaiting.opacity(0.12) : Color.kokoSurface,
+                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
             )
-        )
-        .animation(.easeInOut(duration: 0.2), value: status.shortTitle)
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(
+                    (state == .ready || state == .disconnected) ? status.tint.opacity(0.42) : Color.kokoHairline,
+                    lineWidth: 1
+                )
+            )
+            .animation(.easeInOut(duration: 0.2), value: status.shortTitle)
+        } else {
+            HStack(spacing: 7) {
+                statusDot
+                Text(status.shortTitle)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(Color.kokoSurface, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.kokoHairline, lineWidth: 1))
+        }
     }
 
     private var bluetoothActive: Bool {
@@ -162,14 +170,14 @@ struct HomeView: View {
                 let dim = Int(ctx.date.timeIntervalSince1970) % 2 == 1
                 Circle()
                     .fill(status.tint)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 8, height: 8)
                     .opacity(dim ? 0.4 : 1)
                     .animation(.easeInOut(duration: 0.55), value: dim)
             }
         } else {
             Circle()
                 .fill(status.tint)
-                .frame(width: 7, height: 7)
+                .frame(width: 8, height: 8)
         }
     }
 
