@@ -10,38 +10,38 @@
 import UIKit
 
 enum KokoTabIcons {
-    private static let canvasSize = CGSize(width: 26, height: 26)
+    private static let canvasSize = CGSize(width: 30, height: 30)
     private static let designGrid: CGFloat = 24.0
-    private static let strokeWidth: CGFloat = 1.85
+    private static let strokeWidth: CGFloat = 1.8
 
     // MARK: - Public Template Images
 
     static let cameraOutline: UIImage = render { ctx in
         configureStroke(ctx)
 
-        // Rounded squircle camera frame
-        let frame = UIBezierPath(roundedRect: CGRect(x: 3, y: 5, width: 18, height: 14), cornerRadius: 4.5)
+        // Taller rounded squircle camera frame balanced optically with Activity & Settings
+        let frame = UIBezierPath(roundedRect: CGRect(x: 2.2, y: 3.9, width: 19.6, height: 16.2), cornerRadius: 4.8)
         ctx.addPath(frame.cgPath)
         ctx.strokePath()
 
         // Centered optical lens ring
-        let lens = UIBezierPath(ovalIn: CGRect(x: 12 - 3.4, y: 12 - 3.4, width: 6.8, height: 6.8))
+        let lens = UIBezierPath(ovalIn: CGRect(x: 12 - 3.85, y: 12 - 3.85, width: 7.7, height: 7.7))
         ctx.addPath(lens.cgPath)
         ctx.strokePath()
 
         // Subtle viewfinder / flash dot
         ctx.setFillColor(UIColor.black.cgColor)
-        ctx.fillEllipse(in: CGRect(x: 17.2 - 0.85, y: 8.5 - 0.85, width: 1.7, height: 1.7))
+        ctx.fillEllipse(in: CGRect(x: 17.7 - 0.9, y: 7.7 - 0.9, width: 1.8, height: 1.8))
     }
 
     static let cameraFill: UIImage = render { ctx in
         ctx.setFillColor(UIColor.black.cgColor)
 
         // Outer solid body with even-odd negative-space cutouts for lens ring & flash dot
-        let combined = UIBezierPath(roundedRect: CGRect(x: 2.8, y: 4.8, width: 18.4, height: 14.4), cornerRadius: 4.7)
-        combined.append(UIBezierPath(ovalIn: CGRect(x: 12 - 3.85, y: 12 - 3.85, width: 7.7, height: 7.7)))
-        combined.append(UIBezierPath(ovalIn: CGRect(x: 12 - 1.95, y: 12 - 1.95, width: 3.9, height: 3.9)))
-        combined.append(UIBezierPath(ovalIn: CGRect(x: 17.2 - 1.0, y: 8.5 - 1.0, width: 2.0, height: 2.0)))
+        let combined = UIBezierPath(roundedRect: CGRect(x: 2.0, y: 3.7, width: 20.0, height: 16.6), cornerRadius: 5.0)
+        combined.append(UIBezierPath(ovalIn: CGRect(x: 12 - 4.3, y: 12 - 4.3, width: 8.6, height: 8.6)))
+        combined.append(UIBezierPath(ovalIn: CGRect(x: 12 - 2.15, y: 12 - 2.15, width: 4.3, height: 4.3)))
+        combined.append(UIBezierPath(ovalIn: CGRect(x: 17.7 - 1.05, y: 7.7 - 1.05, width: 2.1, height: 2.1)))
 
         ctx.addPath(combined.cgPath)
         ctx.fillPath(using: .evenOdd)
@@ -94,46 +94,44 @@ enum KokoTabIcons {
     static let settingsOutline: UIImage = render { ctx in
         configureStroke(ctx)
 
-        // Top slider track (thumb centered at x = 11.2, r = 2.65)
-        let topY: CGFloat = 8.2
-        ctx.move(to: CGPoint(x: 3.8, y: topY))
-        ctx.addLine(to: CGPoint(x: 8.55, y: topY))
-        ctx.move(to: CGPoint(x: 13.85, y: topY))
-        ctx.addLine(to: CGPoint(x: 20.2, y: topY))
+        let topY: CGFloat = 7.8
+        ctx.move(to: CGPoint(x: 3.4, y: topY))
+        ctx.addLine(to: CGPoint(x: 8.35, y: topY))
+        ctx.move(to: CGPoint(x: 14.05, y: topY))
+        ctx.addLine(to: CGPoint(x: 20.6, y: topY))
 
-        // Bottom slider track (thumb centered at x = 14.8, r = 2.65)
-        let botY: CGFloat = 15.8
-        ctx.move(to: CGPoint(x: 3.8, y: botY))
-        ctx.addLine(to: CGPoint(x: 12.15, y: botY))
-        ctx.move(to: CGPoint(x: 17.45, y: botY))
-        ctx.addLine(to: CGPoint(x: 20.2, y: botY))
+        let botY: CGFloat = 16.2
+        ctx.move(to: CGPoint(x: 3.4, y: botY))
+        ctx.addLine(to: CGPoint(x: 11.95, y: botY))
+        ctx.move(to: CGPoint(x: 17.65, y: botY))
+        ctx.addLine(to: CGPoint(x: 20.6, y: botY))
         ctx.strokePath()
 
-        let topThumb = UIBezierPath(ovalIn: CGRect(x: 11.2 - 2.65, y: topY - 2.65, width: 5.3, height: 5.3))
-        let botThumb = UIBezierPath(ovalIn: CGRect(x: 14.8 - 2.65, y: botY - 2.65, width: 5.3, height: 5.3))
+        let topThumb = UIBezierPath(ovalIn: CGRect(x: 11.2 - 2.85, y: topY - 2.85, width: 5.7, height: 5.7))
+        let botThumb = UIBezierPath(ovalIn: CGRect(x: 14.8 - 2.85, y: botY - 2.85, width: 5.7, height: 5.7))
         ctx.addPath(topThumb.cgPath)
         ctx.addPath(botThumb.cgPath)
         ctx.strokePath()
     }
 
     static let settingsFill: UIImage = render { ctx in
-        let topY: CGFloat = 8.2
-        let botY: CGFloat = 15.8
-        let trackH: CGFloat = 2.3
+        let topY: CGFloat = 7.8
+        let botY: CGFloat = 16.2
+        let trackH: CGFloat = 2.4
 
         // Full muted background tracks
         ctx.setFillColor(UIColor.black.withAlphaComponent(0.32).cgColor)
-        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 3.4, y: topY - trackH / 2, width: 17.2, height: trackH), cornerRadius: trackH / 2).cgPath)
-        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 3.4, y: botY - trackH / 2, width: 17.2, height: trackH), cornerRadius: trackH / 2).cgPath)
+        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 3.0, y: topY - trackH / 2, width: 18.0, height: trackH), cornerRadius: trackH / 2).cgPath)
+        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 3.0, y: botY - trackH / 2, width: 18.0, height: trackH), cornerRadius: trackH / 2).cgPath)
         ctx.fillPath()
 
         // Solid active track segments + bold solid thumbs
         ctx.setFillColor(UIColor.black.cgColor)
-        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 3.4, y: topY - trackH / 2, width: 7.8, height: trackH), cornerRadius: trackH / 2).cgPath)
-        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 3.4, y: botY - trackH / 2, width: 11.4, height: trackH), cornerRadius: trackH / 2).cgPath)
+        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 3.0, y: topY - trackH / 2, width: 8.2, height: trackH), cornerRadius: trackH / 2).cgPath)
+        ctx.addPath(UIBezierPath(roundedRect: CGRect(x: 3.0, y: botY - trackH / 2, width: 11.8, height: trackH), cornerRadius: trackH / 2).cgPath)
         ctx.fillPath()
 
-        let thumbR: CGFloat = 3.35
+        let thumbR: CGFloat = 3.55
         ctx.fillEllipse(in: CGRect(x: 11.2 - thumbR, y: topY - thumbR, width: thumbR * 2, height: thumbR * 2))
         ctx.fillEllipse(in: CGRect(x: 14.8 - thumbR, y: botY - thumbR, width: thumbR * 2, height: thumbR * 2))
     }
