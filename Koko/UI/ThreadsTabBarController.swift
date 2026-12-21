@@ -28,24 +28,24 @@ struct NativeTabContainer<CameraContent: View, ActivityContent: View, SettingsCo
 
         let cameraVC = UIHostingController(rootView: AnyView(cameraView))
         cameraVC.tabBarItem = makeIconOnlyItem(
-            outline: "camera",
-            filled: "camera.fill",
+            outline: KokoTabIcons.cameraOutline,
+            filled: KokoTabIcons.cameraFill,
             accessibilityLabel: "Camera",
             tag: 0
         )
 
         let activityVC = UIHostingController(rootView: AnyView(activityView))
         activityVC.tabBarItem = makeIconOnlyItem(
-            outline: "clock",
-            filled: "clock.fill",
+            outline: KokoTabIcons.activityOutline,
+            filled: KokoTabIcons.activityFill,
             accessibilityLabel: "Activity",
             tag: 1
         )
 
         let settingsVC = UIHostingController(rootView: AnyView(settingsView))
         settingsVC.tabBarItem = makeIconOnlyItem(
-            outline: "gearshape",
-            filled: "gearshape.fill",
+            outline: KokoTabIcons.settingsOutline,
+            filled: KokoTabIcons.settingsFill,
             accessibilityLabel: "Settings",
             tag: 2
         )
@@ -73,18 +73,15 @@ struct NativeTabContainer<CameraContent: View, ActivityContent: View, SettingsCo
     }
 
     private func makeIconOnlyItem(
-        outline: String,
-        filled: String,
+        outline: UIImage,
+        filled: UIImage,
         accessibilityLabel: String,
         tag: Int
     ) -> UITabBarItem {
-        let outlineConfig = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
-        let filledConfig = UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)
-
         let item = UITabBarItem(
             title: nil,
-            image: UIImage(systemName: outline, withConfiguration: outlineConfig),
-            selectedImage: UIImage(systemName: filled, withConfiguration: filledConfig)
+            image: outline,
+            selectedImage: filled
         )
         item.tag = tag
         item.accessibilityLabel = accessibilityLabel
