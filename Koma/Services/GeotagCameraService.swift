@@ -189,6 +189,25 @@ final class GeotagCameraService: NSObject, ObservableObject {
         }
     }
 
+    /// Cleanly tears down active scans, pending connections, and GATT sessions
+    /// when the user terminates the app, without modifying the persisted
+    /// `backgroundActive` preference.
+    func shutdownForTermination() {
+        guard !demo else { return }
+        if central?.state == .poweredOn {
+            central.stopScan()
+            for p in restored {
+                central.cancelPeripheralConnection(p)
+            }
+        }
+        restored.removeAll()
+        isScanningForPairing = false
+        resetLink("app terminated", disconnect: true)
+        candidate = nil
+        isPairing = false
+        state = pairedCamera == nil ? .noCamera : .disconnected
+    }
+
     // MARK: Single central, one registration per physical connection
 
     private func resetLink(_ reason: String, disconnect: Bool = true) {

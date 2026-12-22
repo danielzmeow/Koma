@@ -10,6 +10,7 @@ import Combine
 import CoreLocation
 import Foundation
 import FujiKit
+import UIKit
 
 @MainActor
 final class ActivityLogStore: ObservableObject {
@@ -112,6 +113,13 @@ final class AppModel: ObservableObject {
         location.requestAuthorization()
     }
 
+    func terminate() {
+        location.stop()
+        transfer.disconnectWifi()
+        camera.shutdownForTermination()
+        liveActivity.endSynchronouslyForTermination()
+    }
+
     var isBackgroundActive: Bool { camera.isActive }
     func setBackgroundActive(_ active: Bool, keepLiveActivityWhenPaused: Bool = false) {
         if !active, transfer.wifiPhase == .wakingBLE { transfer.disconnectWifi() }
@@ -178,7 +186,7 @@ final class AppModel: ObservableObject {
 
     private func syncLiveActivityOnLaunch() {
         guard let paired = camera.pairedCamera else { return }
-        if camera.isActive {
+        if camera.isActive, UIApplication.shared.applicationState != .background {
             startLiveActivity(for: paired)
         } else {
             adoptLiveActivityIfRunning(for: paired)

@@ -10,9 +10,58 @@
 import Combine
 import CoreLocation
 import Foundation
+import UIKit
 
 @MainActor
 final class LocationService: NSObject, ObservableObject, CLLocationManagerDelegate {
+    struct BackgroundPolicy: Equatable {
+        let allowsBackgroundUpdates: Bool
+        let showsBackgroundIndicator: Bool
+        let keepBackgroundActivitySession: Bool
+        let createBackgroundActivitySession: Bool
+
+        /// `Always` uses `allowsBackgroundLocationUpdates` directly without a blue pill.
+        /// `WhenInUse` uses `CLBackgroundActivitySession` (which must be created in the
+        /// foreground, then kept alive while backgrounded until location stops).
+        static func resolve(
+            authorization: CLAuthorizationStatus,
+            isRunning: Bool,
+            inBackground: Bool
+        ) -> BackgroundPolicy {
+            guard isRunning else {
+                return BackgroundPolicy(
+                    allowsBackgroundUpdates: false,
+                    showsBackgroundIndicator: false,
+                    keepBackgroundActivitySession: false,
+                    createBackgroundActivitySession: false
+                )
+            }
+            switch authorization {
+            case .authorizedAlways:
+                return BackgroundPolicy(
+                    allowsBackgroundUpdates: true,
+                    showsBackgroundIndicator: false,
+                    keepBackgroundActivitySession: false,
+                    createBackgroundActivitySession: false
+                )
+            case .authorizedWhenInUse:
+                return BackgroundPolicy(
+                    allowsBackgroundUpdates: true,
+                    showsBackgroundIndicator: false,
+                    keepBackgroundActivitySession: true,
+                    createBackgroundActivitySession: !inBackground
+                )
+            default:
+                return BackgroundPolicy(
+                    allowsBackgroundUpdates: false,
+                    showsBackgroundIndicator: false,
+                    keepBackgroundActivitySession: false,
+                    createBackgroundActivitySession: false
+                )
+            }
+        }
+    }
+
     /// Most recent location fix (WGS-84, as delivered by CoreLocation).
     @Published private(set) var location: CLLocation?
     @Published private(set) var authorization: CLAuthorizationStatus
@@ -24,6 +73,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private var isRunning = false
     private var anchor: CLLocation?
     private var refresh: Task<Void, Never>?
+    private var foregroundCancellable: AnyCancellable?
 
     // Limit stationary callbacks but periodically reacquire a fix before it expires.
     private func adapt(to fix: CLLocation) {
@@ -53,12 +103,20 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     var onLocation: ((CLLocation) -> Void)?
 
     override init() {
-        authorization = CLLocationManager().authorizationStatus
+        authorization = manager.authorizationStatus
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.pausesLocationUpdatesAutomatically = false
         manager.activityType = .otherNavigation
+        manager.showsBackgroundLocationIndicator = false
+
+        foregroundCancellable = NotificationCenter.default
+            .publisher(for: UIApplication.willEnterForegroundNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.syncBackgroundLocationPolicy()
+            }
     }
 
     func requestAuthorization() {
@@ -80,12 +138,8 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     func start() {
         guard !isRunning else { return }
         isRunning = true
-        // Background updates require the "location" UIBackgroundMode + Always (or WhenInUse) auth.
-        if authorization == .authorizedAlways || authorization == .authorizedWhenInUse {
-            manager.allowsBackgroundLocationUpdates = true
-        }
+        syncBackgroundLocationPolicy()
         manager.startUpdatingLocation()
-        startBackgroundSessionIfAvailable()
     }
 
     func stop() {
@@ -96,17 +150,33 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         anchor = nil
         manager.distanceFilter = kCLDistanceFilterNone
         manager.stopUpdatingLocation()
-        manager.allowsBackgroundLocationUpdates = false
+        syncBackgroundLocationPolicy()
+    }
+
+    private func syncBackgroundLocationPolicy() {
+        let inBackground = UIApplication.shared.applicationState == .background
+        let policy = BackgroundPolicy.resolve(
+            authorization: authorization,
+            isRunning: isRunning,
+            inBackground: inBackground
+        )
+        manager.allowsBackgroundLocationUpdates = policy.allowsBackgroundUpdates
+        manager.showsBackgroundLocationIndicator = policy.showsBackgroundIndicator
+
+        if !policy.keepBackgroundActivitySession {
+            invalidateBackgroundSession()
+        } else if policy.createBackgroundActivitySession, backgroundSession == nil {
+            if #available(iOS 17.0, *) {
+                backgroundSession = CLBackgroundActivitySession()
+            }
+        }
+    }
+
+    private func invalidateBackgroundSession() {
         if #available(iOS 17.0, *), let session = backgroundSession as? CLBackgroundActivitySession {
             session.invalidate()
         }
         backgroundSession = nil
-    }
-
-    private func startBackgroundSessionIfAvailable() {
-        if #available(iOS 17.0, *), backgroundSession == nil {
-            backgroundSession = CLBackgroundActivitySession()
-        }
     }
 
     // MARK: CLLocationManagerDelegate (delivered on the main queue)
@@ -119,9 +189,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
                 placeName = nil
                 geocoder.cancelGeocode()
             }
-            if isRunning, authorization == .authorizedAlways || authorization == .authorizedWhenInUse {
-                self.manager.allowsBackgroundLocationUpdates = true
-            }
+            syncBackgroundLocationPolicy()
         }
     }
 

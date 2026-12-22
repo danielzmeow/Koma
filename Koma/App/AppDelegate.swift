@@ -17,4 +17,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         AppModel.shared.boot()
         return true
     }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        AppModel.shared.terminate()
+    }
 }

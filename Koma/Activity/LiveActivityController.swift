@@ -97,6 +97,10 @@ final class LiveActivityController {
     func end() {
         session.end()
     }
+
+    func endSynchronouslyForTermination() {
+        session.endSynchronouslyForTermination()
+    }
 }
 
 @MainActor
@@ -191,6 +195,25 @@ private final class LiveActivitySession {
                 await running.end(nil, dismissalPolicy: .immediate)
             }
         }
+    }
+
+    func endSynchronouslyForTermination() {
+        let current = activity
+        let running = Activity<GeotagActivityAttributes>.activities
+        clearReferences()
+        guard current != nil || !running.isEmpty else { return }
+
+        let done = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            if let current {
+                await current.end(nil, dismissalPolicy: .immediate)
+            }
+            for item in running where item.id != current?.id {
+                await item.end(nil, dismissalPolicy: .immediate)
+            }
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + .milliseconds(400))
     }
 
     private func adoptExistingActivity() -> Activity<GeotagActivityAttributes>? {

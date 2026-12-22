@@ -304,6 +304,50 @@ extension WirelessTests {
         await wifi.close()
         #expect(log.events == ["join", "join", "leave"])
     }
+
+    @Test func backgroundLocationPolicyRespectsAuthorizationAndAppState() {
+        let stopped = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedAlways, isRunning: false, inBackground: false
+        )
+        #expect(!stopped.allowsBackgroundUpdates)
+        #expect(!stopped.keepBackgroundActivitySession)
+        #expect(!stopped.createBackgroundActivitySession)
+
+        let alwaysFG = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedAlways, isRunning: true, inBackground: false
+        )
+        #expect(alwaysFG.allowsBackgroundUpdates)
+        #expect(!alwaysFG.showsBackgroundIndicator)
+        #expect(!alwaysFG.keepBackgroundActivitySession)
+        #expect(!alwaysFG.createBackgroundActivitySession)
+
+        let alwaysBG = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedAlways, isRunning: true, inBackground: true
+        )
+        #expect(alwaysBG.allowsBackgroundUpdates)
+        #expect(!alwaysBG.keepBackgroundActivitySession)
+        #expect(!alwaysBG.createBackgroundActivitySession)
+
+        let whenInUseFG = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedWhenInUse, isRunning: true, inBackground: false
+        )
+        #expect(whenInUseFG.allowsBackgroundUpdates)
+        #expect(whenInUseFG.keepBackgroundActivitySession)
+        #expect(whenInUseFG.createBackgroundActivitySession)
+
+        let whenInUseBG = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedWhenInUse, isRunning: true, inBackground: true
+        )
+        #expect(whenInUseBG.allowsBackgroundUpdates)
+        #expect(whenInUseBG.keepBackgroundActivitySession)
+        #expect(!whenInUseBG.createBackgroundActivitySession)
+
+        let denied = LocationService.BackgroundPolicy.resolve(
+            authorization: .denied, isRunning: true, inBackground: false
+        )
+        #expect(!denied.allowsBackgroundUpdates)
+        #expect(!denied.keepBackgroundActivitySession)
+    }
 }
 
 @MainActor
