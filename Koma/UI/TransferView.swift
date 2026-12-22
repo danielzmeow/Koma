@@ -14,8 +14,10 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct TransferView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var model: AppModel
 
+    @State private var showingPairingSheet = false
     @State private var showingOptionsSheet = false
     @State private var showingManualWifiSheet = false
     @State private var manualSSID = ""
@@ -39,6 +41,13 @@ struct TransferView: View {
 
     private var selectedFrames: [LocalFrame] {
         transfer.frames.filter { selectedPhotoIDs.contains($0.id) }
+    }
+
+    private var canOfferPairing: Bool {
+        model.camera.pairedCamera == nil
+            && !transfer.isImporting
+            && !transfer.wifiPhase.isBusy
+            && !transfer.wifiPhase.isConnected
     }
 
     private var bleReady: Bool { model.camera.state == .ready }
@@ -105,14 +114,11 @@ struct TransferView: View {
                 if isSelectingPhotos {
                     localSelectionBar
                         .padding(.bottom, 8)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .onChange(of: transfer.wifiPhase.isConnected) { _, connected in
                 showingCameraGallery = connected
-            }
-            .alert("Disconnect Camera?", isPresented: $confirmingDisconnect) {
-                Button("Cancel", role: .cancel) {}
-                disconnectAction
             }
             .onChange(of: transfer.frames.map(\.id)) { _, ids in
                 selectedPhotoIDs.formIntersection(ids)
@@ -121,43 +127,37 @@ struct TransferView: View {
             .komaNavTitle("Transfer")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if isSelectingPhotos {
-                        Button {
-                            isSelectingPhotos = false
-                            selectedPhotoIDs.removeAll()
-                        } label: {
-                            Label("Done", systemImage: "checkmark")
-                                .labelStyle(.iconOnly)
-                        }
-                        .disabled(isSavingPhotos)
-                    } else {
-                        if !transfer.frames.isEmpty {
-                            Button {
-                                isSelectingPhotos = true
-                            } label: {
-                                Label("Select", systemImage: "checkmark.circle")
-                                    .labelStyle(.iconOnly)
-                            }
-                        }
-
-                        Menu {
-                            importSourceMenuItems
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .accessibilityLabel("Import Sources")
-                        .disabled(transfer.isImporting || transfer.wifiPhase.isBusy)
-
-                        Button {
-                            showingOptionsSheet = true
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
-                        }
-                        .accessibilityLabel("Transfer Options")
+                    Menu {
+                        importSourceMenuItems
+                    } label: {
+                        Image(systemName: "plus")
                     }
+                    .accessibilityLabel("Import Sources")
+                    .disabled(isSelectingPhotos || transfer.isImporting || transfer.wifiPhase.isBusy)
+
+                    Button {
+                        showingOptionsSheet = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("Transfer Options")
+                    .disabled(isSelectingPhotos)
+
+                    Button {
+                        isSelectingPhotos.toggle()
+                        if !isSelectingPhotos { selectedPhotoIDs.removeAll() }
+                    } label: {
+                        Label(
+                            isSelectingPhotos ? String(localized: "Done") : String(localized: "Select Photos"),
+                            systemImage: isSelectingPhotos ? "checkmark" : "checkmark.circle"
+                        )
+                        .labelStyle(.iconOnly)
+                    }
+                    .disabled(isSavingPhotos || transfer.frames.isEmpty)
                 }
             }
         }
+        .animation(.smooth(duration: 0.26), value: isSelectingPhotos)
         .onChange(of: transfer.wifiCredentials) { revealWifiPassword = false }
         .fileImporter(
             isPresented: $showingFolderPicker,
@@ -170,6 +170,9 @@ struct TransferView: View {
         }
         .sheet(isPresented: $showingCameraGallery) {
             onCameraGallerySheet
+        }
+        .sheet(isPresented: $showingPairingSheet) {
+            PairingView()
         }
         .sheet(isPresented: $showingOptionsSheet) {
             transferOptionsSheet
@@ -298,7 +301,6 @@ struct TransferView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     if !transfer.wifiPhase.isBusy {
@@ -317,15 +319,6 @@ struct TransferView: View {
             if transfer.wifiPhase.isBusy {
                 Button("Cancel") { transfer.cancelActiveOperation() }
                     .font(.subheadline.weight(.semibold))
-            } else if transfer.wifiPhase.isConnected {
-                Menu {
-                    disconnectMenuItem
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Camera Connection")
-                .disabled(isSelectingPhotos)
             }
         }
         .komaCard(cornerRadius: 18, padding: 14)
@@ -337,19 +330,6 @@ struct TransferView: View {
             return transfer.statusMessage ?? String(localized: "Connecting to Camera…")
         }
         return bleReady ? cameraDisplayModel : String(localized: "Connect over Wi-Fi")
-    }
-
-    private var disconnectMenuItem: some View {
-        Button("Disconnect Camera", systemImage: "wifi.slash", role: .destructive) {
-            confirmingDisconnect = true
-        }
-        .disabled(transfer.isImporting)
-    }
-
-    private var disconnectAction: some View {
-        Button("Disconnect Camera", role: .destructive) {
-            transfer.disconnectCamera()
-        }
     }
 
     // MARK: - Emulsion Filter Chips
@@ -449,6 +429,7 @@ struct TransferView: View {
                             .padding(4)
                             .background(.black.opacity(0.65), in: Circle())
                             .padding(6)
+                            .transition(.opacity)
                     }
                 }
         }
@@ -477,6 +458,7 @@ struct TransferView: View {
                     .font(.caption2.bold())
                     .buttonStyle(.borderedProminent)
                     .padding(6)
+                    .transition(.opacity)
             }
         }
         .disabled(isSavingPhotos)
@@ -484,6 +466,9 @@ struct TransferView: View {
 
     private var localSelectionBar: some View {
         let exportable = selectedFrames.map(\.primary).filter(\.canSaveToPhotos)
+        let canSave = !exportable.isEmpty && !isSavingPhotos
+        let canDelete = !selectedFrames.isEmpty && !isSavingPhotos
+        let buttonHeight: CGFloat = 44
         return VStack(spacing: 8) {
             if !selectedFrames.isEmpty && exportable.isEmpty {
                 Text("RAW files stay in Koma.")
@@ -503,14 +488,17 @@ struct TransferView: View {
                             : String(localized: "Save \(exportable.count) to Photos"),
                         systemImage: "square.and.arrow.down"
                     )
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: buttonHeight)
+                    .background(Color.black.opacity(canSave ? 1 : 0.35), in: Capsule())
+                    .komaGlassCapsule(interactive: canSave)
                 }
-                .transferGlassButton()
-                .buttonBorderShape(.capsule)
-                .disabled(exportable.isEmpty || isSavingPhotos)
+                .buttonStyle(.plain)
+                .disabled(!canSave)
                 .accessibilityValue(Text("\(selectedFrames.count) selected"))
 
                 Button {
@@ -518,13 +506,13 @@ struct TransferView: View {
                 } label: {
                     Label("Delete from Koma", systemImage: "trash")
                         .labelStyle(.iconOnly)
-                        .font(.headline)
-                        .frame(width: 34, height: 38)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(canDelete ? Color.komaAlert : Color.secondary)
+                        .frame(width: buttonHeight, height: buttonHeight)
+                        .komaGlassCircle(interactive: canDelete)
                 }
-                .transferGlassButton()
-                .buttonBorderShape(.circle)
-                .tint(Color.komaAlert)
-                .disabled(selectedFrames.isEmpty || isSavingPhotos)
+                .buttonStyle(.plain)
+                .disabled(!canDelete)
             }
         }
         .padding(.horizontal, 20)
@@ -601,6 +589,14 @@ struct TransferView: View {
         }
 
         Divider()
+
+        if canOfferPairing {
+            Button {
+                showingPairingSheet = true
+            } label: {
+                Label("Pair", systemImage: "link")
+            }
+        }
 
         Button {
             showingManualWifiSheet = true
@@ -844,6 +840,15 @@ struct TransferView: View {
     private var transferOptionsSheet: some View {
         NavigationStack {
             Form {
+                if #unavailable(iOS 26.0), transfer.wifiPhase.isConnected {
+                    Section("Camera Connection") {
+                        Button("Disconnect Camera", role: .destructive) {
+                            confirmingDisconnect = true
+                        }
+                        .disabled(transfer.isImporting)
+                    }
+                }
+
                 Section("Transfer") {
                     Picker("Pull Limit", selection: Binding(
                         get: { transfer.lastCountLimit ?? 0 },
@@ -889,6 +894,10 @@ struct TransferView: View {
             .scrollContentBackground(.hidden)
             .background(KomaBackground())
             .navigationTitle("Transfer Options")
+            .alert("Disconnect Camera?", isPresented: $confirmingDisconnect) {
+                Button("Cancel", role: .cancel) {}
+                Button("Disconnect Camera", role: .destructive) { transfer.disconnectCamera() }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

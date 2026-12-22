@@ -4097,6 +4097,16 @@
         }
       }
     },
+    "Select Photos" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多选照片"
+          }
+        }
+      }
+    },
     "Select the photos you want to import." : {
       "localizations" : {
         "zh-Hans" : {
