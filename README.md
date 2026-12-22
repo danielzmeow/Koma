@@ -1,25 +1,11 @@
 # Koma
 
-**A minimalist, Fujifilm-only iOS companion app — real-time BLE GPS geotagging, Wi-Fi & USB-C photo transfer, film simulation analytics, custom C1–C7 recipes, in-camera RAW conversion, and BLE settings backups.**
+Koma is a minimalist iOS companion app for Fujifilm cameras. It requires iOS 18 or later.
 
-- **Bundle ID**: `net.danielz.Koma` (`net.danielz.Koma.KomaLiveActivity`)
-- **Platform**: iOS 18.0+ · SwiftUI · Powered by [maam00/fujikit](https://github.com/maam00/fujikit)
+- **Camera** — Geotag photos in-camera over Bluetooth. See the last location update the camera acknowledged on the Lock Screen or in the Dynamic Island.
+- **Transfer** — Browse and download JPEGs and videos over Wi-Fi. Import RAF, JPEG and video files over USB-C with the camera in USB Card Reader mode. Import from SD cards, folders or Apple Photos with duplicate detection and Fujifilm film simulation labels.
+- **Studio** — Back up and edit C1–C7 recipes, preview film simulations live, convert RAF files to JPEG on the camera over USB-C, and see shot counts by film simulation and date. Back up camera settings over Bluetooth and inspect the resulting `.dat` file.
 
-## Capabilities
+Koma builds on [Koko](https://github.com/missuo/Koko) for Bluetooth geotagging and Live Activities, and [FujiKit](https://github.com/maam00/fujikit) for camera transfer and Studio features.
 
-1. **Camera (Live BLE Geotag + Live Activity)**
-   - Persistent background CoreBluetooth connection (Secure 1.30+ bonded & legacy Basic token).
-   - Feeds WGS-84 coordinates directly into camera EXIF at shutter time + Lock Screen / Dynamic Island Live Activity.
-2. **Transfer (Single-BLE Wi-Fi Wake + Multi-Route Import)**
-   - **Wi-Fi**: Wakes the camera's access point over Koma's *existing* BLE link (`KomaGATTBridge` → `FujiWifiWake`), joins hidden/open AP via `HotspotWifiJoiner` (`NEHotspotConfiguration`), and browses/downloads JPEGs & videos over `ReadOnlyPTP`.
-   - **USB-C**: Connects via `ImageCaptureFileSource` (`USB CARD READER`) for full `.RAF` RAW + JPEG + video transfer.
-   - **SD Card / Folder & Apple Photos**: Imports & deduplicates with `ImportLibrary`, displaying decoded Fujifilm EXIF & Film Simulation badges (`ExifReader` + `ShotLook`).
-3. **Studio (Full FujiKit Creative Suite)**
-   - **Recipes (C1–C7 & Live C0)**: Read/backup/write custom film simulation slots over USB-C with read-back verification (`CameraLink`) and try looks live (`LiveControl`), plus `MockCameraLink` preview mode.
-   - **In-Camera RAW Conversion**: Upload `.RAF` files over USB-C to render authentic JPEGs on the camera's X-Processor (`FujiRawConverter`).
-   - **Look Analytics**: Frame counts per film simulation and shooting day (`LookCounts`).
-   - **BLE Settings Backup & `.dat` Inspector**: Downloads `FUJIFILMX-BACKUP` over Koma's live BLE link (`FujiBLEFlows.backupSettings`) and probes header, checksums, and C1–C7 slot names/looks (`FujiSettingsFile`).
-
-## Building
-
-- Open `Koma.xcodeproj` in Xcode (iOS 18+ deployment target) and select your Apple Developer Team for signing (required for `Hotspot Configuration` entitlement on device).
+See [AGENTS.md](AGENTS.md) for development, architecture and testing.
