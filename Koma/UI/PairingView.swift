@@ -3,6 +3,8 @@
 //  Koma
 //
 //  Scans for nearby Fujifilm X / GFX bodies and pairs over BLE.
+//  Features an organic Apple Watch Breathe-inspired petal & spreading-particle
+//  discovery halo around the camera stage.
 //
 
 import SwiftUI
@@ -12,20 +14,16 @@ struct PairingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var pulseA = false
-    @State private var pulseB = false
-    @State private var dialAngle: Double = 0
-    @State private var cameraFloat = false
-
     private var cameras: [DiscoveredCamera] { model.camera.discoveredCameras }
-    private var radarTint: Color { cameras.isEmpty ? .komaWaiting : .komaActive }
+    private var hasCameras: Bool { !cameras.isEmpty }
+    private var radarTint: Color { hasCameras ? .komaActive : .cyan }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 KomaBackground()
 
-                ScrollView {
+                ScrollView(showsIndicators: false) {
                     VStack(spacing: 22) {
                         radarHeader
                         discoveredSection
@@ -34,6 +32,7 @@ struct PairingView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .padding(.bottom, 32)
+                    .animation(.smooth(duration: 0.35), value: cameras.count)
                 }
             }
             .navigationTitle("Pair Fujifilm Camera")
@@ -43,10 +42,7 @@ struct PairingView: View {
                     Button("Cancel") { dismiss() }
                 }
             }
-            .onAppear {
-                model.beginPairing()
-                startRadarAnimations()
-            }
+            .onAppear { model.beginPairing() }
             .onDisappear { model.endPairing() }
             .onChange(of: model.camera.pairedCamera) { _, newValue in
                 if newValue != nil { dismiss() }
@@ -54,83 +50,39 @@ struct PairingView: View {
         }
     }
 
-    private func startRadarAnimations() {
-        withAnimation(.easeOut(duration: 2.6).repeatForever(autoreverses: false)) {
-            pulseA = true
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
-            withAnimation(.easeOut(duration: 2.6).repeatForever(autoreverses: false)) {
-                pulseB = true
-            }
-        }
-        withAnimation(.linear(duration: 32).repeatForever(autoreverses: false)) {
-            dialAngle = 360
-        }
-        withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) {
-            cameraFloat = true
-        }
-    }
-
     private var radarHeader: some View {
         VStack(spacing: 14) {
             ZStack {
-                RadialGradient(
-                    colors: [
-                        radarTint.opacity(0.18),
-                        radarTint.opacity(0.05),
-                        .clear,
-                    ],
-                    center: .center,
-                    startRadius: 14,
-                    endRadius: 96
+                BreatheDiscoveryHalo(
+                    primaryColor: hasCameras ? .komaActive : Color(red: 0.24, green: 0.72, blue: 0.88),
+                    secondaryColor: hasCameras ? .mint : Color(red: 0.36, green: 0.56, blue: 0.96),
+                    isFound: hasCameras,
+                    isDark: colorScheme == .dark
                 )
-                .frame(width: 196, height: 196)
-
-                Circle()
-                    .strokeBorder(radarTint.opacity(pulseA ? 0.0 : 0.42), lineWidth: 1.5)
-                    .frame(width: pulseA ? 184 : 76, height: pulseA ? 184 : 76)
-
-                Circle()
-                    .strokeBorder(radarTint.opacity(pulseB ? 0.0 : 0.34), lineWidth: 1.25)
-                    .frame(width: pulseB ? 184 : 76, height: pulseB ? 184 : 76)
-
-                Circle()
-                    .stroke(
-                        Color.primary.opacity(0.14),
-                        style: StrokeStyle(lineWidth: 2.5, dash: [1.2, 6.2])
-                    )
-                    .frame(width: 146, height: 146)
-                    .rotationEffect(.degrees(dialAngle))
-
-                Circle()
-                    .strokeBorder(Color.komaHairline, lineWidth: 1)
-                    .frame(width: 138, height: 138)
+                .frame(width: 220, height: 220)
 
                 CameraHardwareVisual(
                     style: cameras.first.map { CameraAssetCatalog.bodyStyle(for: $0) } ?? .rangefinder,
                     accentTint: radarTint,
-                    isLive: !cameras.isEmpty,
+                    isLive: hasCameras,
                     isInactive: false,
                     scale: 0.66,
                     showShadow: true
                 )
-                .offset(y: cameraFloat ? -3 : 3)
             }
-            .frame(height: 176)
+            .frame(height: 196)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 BluetoothGlyph(size: 11)
                     .foregroundStyle(radarTint)
-                Text(cameras.isEmpty ? "Searching Nearby…" : "\(cameras.count) Nearby")
+                Text(cameras.isEmpty ? String(localized: "Searching Nearby…") : String(localized: "\(cameras.count) Nearby"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
+                    .contentTransition(.numericText())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(Color.komaSurface, in: Capsule())
-            .overlay(
-                Capsule().strokeBorder(radarTint.opacity(0.32), lineWidth: 1)
-            )
+            .komaGlassCapsule(tint: radarTint, interactive: false)
         }
         .frame(maxWidth: .infinity)
     }
@@ -165,12 +117,14 @@ struct PairingView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func discoveredCameraRow(_ camera: DiscoveredCamera) -> some View {
         let bodyStyle = CameraAssetCatalog.bodyStyle(for: camera)
         let modelTitle = CameraAssetCatalog.modelTitle(forCameraNamed: camera.name)
+        let isSecure = camera.fujifilmVariant != .basic
 
         return HStack(spacing: 14) {
             ZStack {
@@ -209,7 +163,7 @@ struct PairingView: View {
                 )
             }
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     BrandWordmarkView(size: 10.5)
                         .alignmentGuide(.firstTextBaseline) { d in d[.bottom] }
@@ -222,18 +176,11 @@ struct PairingView: View {
                         .minimumScaleFactor(0.75)
                 }
 
-                HStack(spacing: 5) {
-                    BluetoothGlyph(size: 9.5)
-                        .foregroundStyle(.secondary)
-                    if camera.fujifilmVariant != .basic {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Color.komaActive)
-                    }
-                    Text(camera.fujifilmVariant == .basic ? "Basic BLE" : "Secure BLE")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                KomaTagPill(
+                    text: isSecure ? String(localized: "Secure BLE") : String(localized: "Basic BLE"),
+                    color: isSecure ? .komaActive : .secondary,
+                    icon: isSecure ? "lock.shield.fill" : "antenna.radiowaves.left.and.right"
+                )
             }
 
             Spacer(minLength: 8)
@@ -246,14 +193,11 @@ struct PairingView: View {
                     .foregroundStyle(.tertiary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 10)
         .padding(.trailing, 14)
         .padding(.vertical, 10)
-        .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color.komaHairline, lineWidth: 1)
-        )
+        .komaCard(cornerRadius: 22, padding: 0)
     }
 
     private var pairingGuideCard: some View {
@@ -268,7 +212,7 @@ struct PairingView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                     HStack(alignment: .top, spacing: 10) {
                         Text("\(index + 1)")
@@ -284,7 +228,102 @@ struct PairingView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .komaCard(cornerRadius: 22, padding: 16)
+    }
+}
+
+// MARK: - Apple Watch Breathe + Spreading Particles Discovery Halo
+
+private struct BreatheDiscoveryHalo: View {
+    let primaryColor: Color
+    let secondaryColor: Color
+    let isFound: Bool
+    let isDark: Bool
+
+    private let petalCount = 6
+    private let particleCount = 16
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let breath = (sin(t * 1.15) + 1.0) * 0.5 // 0...1 smooth inhale/exhale
+            let petalOffset: CGFloat = isFound ? (14 + breath * 10) : (18 + breath * 22)
+            let petalSize: CGFloat = isFound ? (74 + breath * 14) : (64 + breath * 26)
+            let rotationDegrees = t * (isFound ? 8.0 : 14.0)
+
+            ZStack {
+                // Soft ambient core glow
+                RadialGradient(
+                    colors: [
+                        primaryColor.opacity(isDark ? 0.24 : 0.16),
+                        secondaryColor.opacity(isDark ? 0.08 : 0.05),
+                        .clear,
+                    ],
+                    center: .center,
+                    startRadius: 10,
+                    endRadius: 104
+                )
+
+                // Apple Watch Breathe-inspired translucent petals
+                ZStack {
+                    ForEach(0..<petalCount, id: \.self) { index in
+                        let angle = Double(index) * (360.0 / Double(petalCount))
+                        let color = index.isMultiple(of: 2) ? primaryColor : secondaryColor
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        color.opacity(isDark ? 0.34 : 0.22),
+                                        color.opacity(isDark ? 0.08 : 0.05),
+                                    ],
+                                    center: .center,
+                                    startRadius: 2,
+                                    endRadius: petalSize * 0.55
+                                )
+                            )
+                            .frame(width: petalSize, height: petalSize)
+                            .offset(y: -petalOffset)
+                            .rotationEffect(.degrees(angle))
+                    }
+                }
+                .rotationEffect(.degrees(rotationDegrees))
+                .blur(radius: 4)
+
+                // Outward-spreading luminous particles
+                Canvas { context, size in
+                    let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+                    let goldenAngle = 2.399963229728653 // radians
+                    let cycleDuration = isFound ? 4.2 : 2.8
+
+                    for i in 0..<particleCount {
+                        let phaseOffset = Double(i) / Double(particleCount)
+                        let progress = ((t / cycleDuration) + phaseOffset).truncatingRemainder(dividingBy: 1.0)
+                        let eased = 1.0 - pow(1.0 - progress, 2.1)
+                        let radius = 30.0 + eased * (isFound ? 56.0 : 76.0)
+                        let angle = Double(i) * goldenAngle + t * 0.18
+                        let x = center.x + cos(angle) * radius
+                        let y = center.y + sin(angle) * radius
+
+                        // Smooth fade-in and fade-out envelope
+                        let fadeIn = min(1.0, progress * 4.5)
+                        let fadeOut = max(0.0, 1.0 - max(0.0, (progress - 0.55) / 0.45))
+                        let alpha = fadeIn * fadeOut * (isDark ? 0.72 : 0.55)
+                        let dotSize = (isFound ? 3.0 : 3.8) * (0.65 + 0.35 * (1.0 - progress))
+
+                        let rect = CGRect(
+                            x: x - dotSize * 0.5,
+                            y: y - dotSize * 0.5,
+                            width: dotSize,
+                            height: dotSize
+                        )
+                        let tint = i.isMultiple(of: 2) ? primaryColor : secondaryColor
+                        context.fill(Path(ellipseIn: rect), with: .color(tint.opacity(alpha)))
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
