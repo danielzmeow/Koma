@@ -4,6 +4,8 @@
 
 Koma builds on [Koko](https://github.com/missuo/Koko) for Bluetooth geotagging and Live Activities, and [FujiKit](https://github.com/maam00/fujikit) for camera transfer and Studio features.
 
+## Introduction
+
 Koma is a minimalist iOS companion app for Fujifilm cameras. It requires iOS 18 or later.
 
 - **Camera** — Geotag photos in-camera over Bluetooth. See the last location update the camera acknowledged on the Lock Screen or in the Dynamic Island.
