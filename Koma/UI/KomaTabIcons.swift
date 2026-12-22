@@ -40,44 +40,44 @@ enum KomaTabIcons {
         ctx.fillPath(using: .evenOdd)
     }
 
-    // MARK: - 2. Transfer (Photo frame with crisp downward arrow)
+    // MARK: - 2. Transfer (Circle + downward arrow — distinct silhouette with true Outline & Solid Fill)
 
     static let transferOutline: UIImage = render { ctx in
         configureStroke(ctx)
-        let frame = UIBezierPath(roundedRect: CGRect(x: 3.0, y: 3.9, width: 18.0, height: 16.2), cornerRadius: 4.6)
-        ctx.addPath(frame.cgPath)
+
+        let ring = UIBezierPath(ovalIn: CGRect(x: 2.7, y: 2.7, width: 18.6, height: 18.6))
+        ctx.addPath(ring.cgPath)
         ctx.strokePath()
 
         // Centered downward arrow
-        ctx.move(to: CGPoint(x: 12.0, y: 8.0))
-        ctx.addLine(to: CGPoint(x: 12.0, y: 15.6))
-        ctx.move(to: CGPoint(x: 8.8, y: 12.6))
-        ctx.addLine(to: CGPoint(x: 12.0, y: 15.8))
-        ctx.addLine(to: CGPoint(x: 15.2, y: 12.6))
+        ctx.move(to: CGPoint(x: 12.0, y: 7.7))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 15.9))
+        ctx.move(to: CGPoint(x: 8.6, y: 12.7))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 16.1))
+        ctx.addLine(to: CGPoint(x: 15.4, y: 12.7))
         ctx.strokePath()
     }
 
     static let transferFill: UIImage = render { ctx in
-        // Solid outer rounded squircle matching cameraFill optical weight
+        // Solid filled circle matching cameraFill & studioFill optical weight
         ctx.setFillColor(UIColor.black.cgColor)
-        let outer = UIBezierPath(roundedRect: CGRect(x: 2.8, y: 3.7, width: 18.4, height: 16.6), cornerRadius: 4.8)
-        ctx.addPath(outer.cgPath)
+        let disc = UIBezierPath(ovalIn: CGRect(x: 2.5, y: 2.5, width: 19.0, height: 19.0))
+        ctx.addPath(disc.cgPath)
         ctx.fillPath()
 
-        // Punch out the exact same downward arrow cleanly with .clear blend mode
-        // (avoids evenOdd self-intersection artifacts where shaft meets chevron).
+        // Clean punched-out downward arrow
         ctx.saveGState()
         ctx.setBlendMode(.clear)
         ctx.setStrokeColor(UIColor.black.cgColor)
-        ctx.setLineWidth(2.05)
+        ctx.setLineWidth(2.1)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        ctx.move(to: CGPoint(x: 12.0, y: 7.9))
-        ctx.addLine(to: CGPoint(x: 12.0, y: 15.7))
-        ctx.move(to: CGPoint(x: 8.7, y: 12.6))
-        ctx.addLine(to: CGPoint(x: 12.0, y: 15.9))
-        ctx.addLine(to: CGPoint(x: 15.3, y: 12.6))
+        ctx.move(to: CGPoint(x: 12.0, y: 7.6))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 16.0))
+        ctx.move(to: CGPoint(x: 8.5, y: 12.7))
+        ctx.addLine(to: CGPoint(x: 12.0, y: 16.2))
+        ctx.addLine(to: CGPoint(x: 15.5, y: 12.7))
         ctx.strokePath()
         ctx.restoreGState()
     }

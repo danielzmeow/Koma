@@ -47,7 +47,10 @@ struct CameraStatusAccessoryBar: View {
             return String(localized: "Opening Gallery…")
         case .connected(let camName, let count, let battery):
             let clean = CameraAssetCatalog.modelTitle(forCameraNamed: camName)
-            if let battery, battery <= 100 { return "\(clean) · \(count) · \(battery)%" }
+            if let battery, battery <= 100 {
+                let pct = (Double(battery) / 100.0).formatted(.percent.precision(.fractionLength(0)))
+                return "\(clean) · \(count) · \(pct)"
+            }
             return String(localized: "\(clean) · \(count) items")
         case .failed:
             return String(localized: "\(modelTitle) · Retry")
@@ -197,12 +200,12 @@ struct CameraStatusAccessoryBar: View {
             Button {
                 transfer.cancelActiveOperation()
             } label: {
-                Text("Stop")
+                Text(String(localized: "Stop"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.komaAlert)
                     .padding(.horizontal, 11)
                     .frame(height: 28)
-                    .background(Color.komaAlert.opacity(0.14), in: Capsule())
+                    .komaGlassCapsule(tint: Color.komaAlert, interactive: true)
             }
             .buttonStyle(.plain)
         } else if transfer.wifiPhase.isBusy {
@@ -211,30 +214,30 @@ struct CameraStatusAccessoryBar: View {
             } label: {
                 HStack(spacing: 5) {
                     ProgressView().controlSize(.mini)
-                    Text("Stop")
+                    Text(String(localized: "Stop"))
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 11)
                 .frame(height: 28)
-                .background(Color.komaSubtleFill, in: Capsule())
+                .komaGlassCapsule(interactive: true)
             }
             .buttonStyle(.plain)
         } else if transfer.wifiPhase.isConnected {
             Button {
                 transfer.disconnectCamera()
             } label: {
-                Text("End")
+                Text(String(localized: "End"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.komaAlert)
                     .padding(.horizontal, 11)
                     .frame(height: 28)
-                    .background(Color.komaAlert.opacity(0.14), in: Capsule())
+                    .komaGlassCapsule(tint: Color.komaAlert, interactive: true)
             }
             .buttonStyle(.plain)
         } else if paired == nil {
             Button(action: onOpenPairing) {
-                Text("Pair")
+                Text(String(localized: "Pair"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.komaPrimaryButtonFg)
                     .padding(.horizontal, 12)
@@ -251,7 +254,7 @@ struct CameraStatusAccessoryBar: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 10.5, weight: .bold))
-                        Text("Pull")
+                        Text(String(localized: "Pull"))
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(Color.komaPrimaryButtonFg)
@@ -265,13 +268,13 @@ struct CameraStatusAccessoryBar: View {
                     HStack(spacing: 4) {
                         Image(systemName: "wifi")
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text("Join")
+                        Text(String(localized: "Join"))
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 11)
                     .frame(height: 28)
-                    .background(Color.komaSubtleFill, in: Capsule())
+                    .komaGlassCapsule(interactive: true)
                 }
                 .buttonStyle(.plain)
             }

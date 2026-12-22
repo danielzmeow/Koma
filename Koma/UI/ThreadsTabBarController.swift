@@ -71,7 +71,10 @@ struct NativeTabContainer<
         if #available(iOS 26.0, *) {
             // Adding a child controller here would register a fifth tab.
             // The accessory observes its binding and AppModel in place.
-            let content = UIHostingConfiguration { accessoryView }
+            let content = UIHostingConfiguration {
+                accessoryView
+                    .environment(\.locale, .current)
+            }
                 .margins(.all, 0)
                 .makeContentView()
             controller.bottomAccessory = UITabAccessory(contentView: content)
