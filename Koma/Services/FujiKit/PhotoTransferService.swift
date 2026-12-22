@@ -79,6 +79,7 @@ struct ImportedPhoto: Identifiable, Hashable {
     let route: String?
     let exif: ExifInfo?
     let look: ShotLook
+    var metadata = PhotoMetadata()
 
     static func == (lhs: ImportedPhoto, rhs: ImportedPhoto) -> Bool {
         lhs.id == rhs.id
@@ -130,7 +131,14 @@ final class PhotoTransferService: ObservableObject {
     }
 
     // Active camera browse session (Wi-Fi or USB-C)
-    @Published private(set) var remoteItems: [ImportItem] = []
+    @Published private(set) var remoteItems: [ImportItem] = [] {
+        didSet {
+            remoteFrames = PhotoFrame.group(remoteItems, kind: { $0.kind }) {
+                [$0.camera ?? "", $0.stem, $0.captured?.iso ?? ""].joined(separator: "|")
+            }
+        }
+    }
+    private(set) var remoteFrames: [PhotoFrame<ImportItem>] = []
     @Published private(set) var thumbnails: [String: Data] = [:]
     @Published var selectedItemIDs: Set<String> = []
     @Published private(set) var isImporting = false
@@ -141,7 +149,19 @@ final class PhotoTransferService: ObservableObject {
     @Published var lastError: String?
 
     // Local imported library
-    @Published private(set) var importedDays: [ImportedDayGroup] = []
+    @Published private(set) var importedDays: [ImportedDayGroup] = [] {
+        didSet {
+            frames = LocalFrame.group(importedDays.flatMap(\.photos), kind: { $0.kind }) {
+                [$0.day, $0.cameraModel ?? "", $0.url.deletingPathExtension().lastPathComponent.uppercased(),
+                 $0.exif?.captured?.iso ?? ""].joined(separator: "|")
+            }
+        }
+    }
+    private(set) var frames: [LocalFrame] = []
+    @Published private(set) var resultText: String?
+    @Published private(set) var retryFailed: (() -> Void)?
+    private var libraryScan: Task<Void, Never>?
+    private var batchID = UUID()
     @Published private(set) var isLoadingLibrary = false
 
     var onLog: ((String) -> Void)?
@@ -173,6 +193,8 @@ final class PhotoTransferService: ObservableObject {
         manualSSID: String? = nil,
         manualPassword: String = ""
     ) {
+        guard !isImporting else { return }
+        if activeWifiCamera != nil || activeUSBSource != nil { disconnectCamera() }
         cancelActiveOperation()
         lastError = nil
         cameraPrompt = nil
@@ -223,10 +245,10 @@ final class PhotoTransferService: ObservableObject {
                 let rejoinCreds = creds
                 let camera = FujiWifiCamera(
                     config: cfg,
-                    log: { msg in
+                    log: { [weak self] msg in
                         Task { @MainActor [weak self] in self?.log("Wi-Fi: \(msg)") }
                     },
-                    prompt: { promptText in
+                    prompt: { [weak self] promptText in
                         Task { @MainActor [weak self] in
                             self?.cameraPrompt = promptText
                             self?.statusMessage = promptText
@@ -234,7 +256,7 @@ final class PhotoTransferService: ObservableObject {
                         }
                     },
                     rejoin: rejoinCreds.map { c in
-                        {
+                        { @Sendable in
                             do {
                                 try await HotspotWifiJoiner.join(c)
                                 return true
@@ -289,6 +311,8 @@ final class PhotoTransferService: ObservableObject {
     // MARK: - USB-C Card Reader Connect (iPhone/iPad USB-C via ImageCaptureCore)
 
     func connectUSB() {
+        guard !isImporting else { return }
+        if activeWifiCamera != nil || activeUSBSource != nil { disconnectCamera() }
         cancelActiveOperation()
         lastError = nil
         cameraPrompt = nil
@@ -300,7 +324,7 @@ final class PhotoTransferService: ObservableObject {
             self.log("Opening USB-C ImageCaptureCore card source…")
 
             let source = ImageCaptureFileSource()
-            source.trace = { msg in
+            source.trace = { [weak self] msg in
                 Task { @MainActor [weak self] in self?.log("USB: \(msg)") }
             }
             self.activeUSBSource = source
@@ -386,15 +410,61 @@ final class PhotoTransferService: ObservableObject {
         downloadItems(targets)
     }
 
-    func downloadAllRemote() {
-        downloadItems(remoteItems)
+    // Quick actions search the whole card, independent of the gallery preview limit.
+    func importNew(todayOnly: Bool) {
+        guard let source = currentCameraSource, !isImporting else { return }
+        let today = ImportDay.today()
+        downloadProgress = 0
+        isImporting = true
+        lastSummary = nil
+        resultText = nil
+        retryFailed = nil
+        lastError = nil
+        statusMessage = String(localized: "Checking camera…")
+        activeTask = Task {
+            do {
+                let files = try await source.list(hint: ListHint(since: todayOnly ? today : nil, last: nil))
+                try Task.checkCancellation()
+                let targets = files.filter { item in
+                    if todayOnly && item.dayKey != today { return false }
+                    switch item.kind {
+                    case .jpeg, .heif: return true
+                    case .movie: return includeMovies
+                    case .raw: return activeUSBSource != nil && includeRAW
+                    case .other: return false
+                    }
+                }
+                isImporting = false
+                if targets.isEmpty {
+                    resultText = String(localized: "No matching files")
+                    statusMessage = resultText
+                } else {
+                    downloadItems(targets)
+                }
+            } catch {
+                isImporting = false
+                resultText = Task.isCancelled ? String(localized: "Cancelled") : nil
+                statusMessage = resultText
+                if !Task.isCancelled { lastError = error.localizedDescription }
+            }
+        }
     }
 
-    private func downloadItems(_ items: [ImportItem]) {
-        guard !items.isEmpty, let source = currentCameraSource else { return }
+    private func finishBatch(saved: Int, skipped: Int, failed: Int, cancelled: Bool) {
+        let counts = String(localized: "\(saved) imported · \(skipped) skipped · \(failed) failed")
+        resultText = cancelled ? String(localized: "Stopped · \(counts)") : counts
+        statusMessage = resultText
+    }
+
+    private func downloadItems(_ items: [ImportItem], retrySource: (any PhotoSource)? = nil, folder: URL? = nil) {
+        guard !items.isEmpty, let source = retrySource ?? currentCameraSource else { return }
         guard !isImporting else { return }
 
         isImporting = true
+        lastSummary = nil
+        resultText = nil
+        retryFailed = nil
+        batchID = UUID()
         lastError = nil
         downloadProgress = 0
         currentFileLabel = nil
@@ -405,8 +475,12 @@ final class PhotoTransferService: ObservableObject {
                 self.isImporting = false
                 self.currentFileLabel = nil
             }
+            let scoped = folder?.startAccessingSecurityScopedResource() == true
+            defer { if scoped { folder?.stopAccessingSecurityScopedResource() } }
             var savedCount = 0
-            var totalBytes = 0
+            var skipped = 0
+            var failed: [ImportItem] = []
+            let run = self.batchID
             let totalCount = items.count
 
             for (idx, item) in items.enumerated() {
@@ -417,28 +491,47 @@ final class PhotoTransferService: ObservableObject {
                 do {
                     let day = item.dayKey
                     let status = try await self.library.status(of: item, day: day, route: source.route)
-                    let fileName: String
+                    var fileName: String
                     switch status {
                     case .new(let name):
                         fileName = name
                     case .already, .adopted:
+                        skipped += 1
                         self.log("Skipped \(item.name) (already in library)")
                         self.downloadProgress = Double(idx + 1) / Double(totalCount)
                         continue
                     }
 
                     let staged = try await self.library.stagingURL(for: item)
-                    let bytes = try await source.download(item, to: staged) { got, total in
+                    let bytes = try await source.download(item, to: staged) { [weak self] got, total in
                         Task { @MainActor [weak self] in
                             guard let self else { return }
+                            guard self.batchID == run, self.isImporting else { return }
                             let fileFrac = total.map { $0 > 0 ? min(1.0, Double(got) / Double($0)) : 0 } ?? 0
                             self.downloadProgress = (Double(idx) + fileFrac) / Double(totalCount)
                         }
                     }
 
+                    try Task.checkCancellation()
+                    // Retried files must pass the same completeness checks as first imports.
+                    if item.kind == .jpeg ? !JPEGCheck.isComplete(staged) : bytes < (item.size ?? 0) {
+                        try? FileManager.default.removeItem(at: staged)
+                        throw ImportError.incomplete(item.name)
+                    }
                     let exif = Self.readHeadEXIF(url: staged)
                     let captured = exif?.captured ?? item.captured
                     let finalDay = captured?.dayKey ?? day
+                    try Task.checkCancellation()
+                    if finalDay != day {
+                        switch try await self.library.status(of: item, day: finalDay, route: source.route) {
+                        case .new(let name): fileName = name
+                        case .already, .adopted:
+                            try? FileManager.default.removeItem(at: staged)
+                            skipped += 1
+                            self.downloadProgress = Double(idx + 1) / Double(totalCount)
+                            continue
+                        }
+                    }
                     var stamped = item
                     stamped.camera = exif?.model ?? item.camera
 
@@ -456,27 +549,34 @@ final class PhotoTransferService: ObservableObject {
                     }
 
                     savedCount += 1
-                    totalBytes += bytes
                     let lookLabel = exif.map { ShotLook($0).label } ?? "—"
                     self.log("Saved \(item.name) (\(bytes / 1024) KB · \(lookLabel))")
 
-                    if self.autoSaveToPhotos && (item.kind == .jpeg || item.kind == .heif || item.kind == .movie) {
-                        try? await self.saveToPhotosLibrary(url: finalURL, kind: item.kind)
+                    if source.route != .photos && self.autoSaveToPhotos && (item.kind == .jpeg || item.kind == .heif || item.kind == .movie) {
+                        do { try await self.saveToPhotosLibrary(url: finalURL, kind: item.kind) }
+                        catch { self.lastError = "Saved in Koma only: \(error.localizedDescription)" }
                     }
 
                     self.downloadProgress = Double(idx + 1) / Double(totalCount)
                 } catch is CancellationError {
                     break
                 } catch {
+                    if Task.isCancelled { break }
+                    failed.append(item)
                     self.lastError = "\(item.name): \(error)"
                     self.log("Failed \(item.name): \(error)")
                 }
             }
 
-            self.statusMessage = savedCount > 0
-                ? "Imported \(savedCount) file\(savedCount == 1 ? "" : "s") (\(ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)))"
-                : "Up to date (all selected files already imported)"
-            self.selectedItemIDs.removeAll()
+            self.finishBatch(saved: savedCount, skipped: skipped, failed: failed.count,
+                             cancelled: Task.isCancelled || savedCount + skipped + failed.count < totalCount)
+            if retrySource != nil || self.currentCameraSource === source {
+                let remaining = items.dropFirst(savedCount + skipped + failed.count)
+                self.selectedItemIDs = Set((failed + remaining).map(\.id)).intersection(self.remoteItems.map(\.id))
+                if !failed.isEmpty {
+                    self.retryFailed = { [weak self, failed] in self?.downloadItems(failed, retrySource: retrySource, folder: folder) }
+                }
+            }
             self.reloadLibrary()
         }
     }
@@ -484,8 +584,13 @@ final class PhotoTransferService: ObservableObject {
     // MARK: - Folder (SD Card / Files) & Apple Photos Batch Import
 
     func importFromFolder(_ folderURL: URL) {
+        guard !isImporting else { return }
         cancelActiveOperation()
         isImporting = true
+        lastSummary = nil
+        resultText = nil
+        retryFailed = nil
+        batchID = UUID()
         lastError = nil
         downloadProgress = 0
 
@@ -508,13 +613,18 @@ final class PhotoTransferService: ObservableObject {
                 includeUndated: true,
                 last: self.lastCountLimit
             )
-            await self.runImporter(source: source, options: opts)
+            await self.runImporter(source: source, options: opts, folder: folderURL)
         }
     }
 
     func importFromPhotosLibrary(cameraModel: String) {
+        guard !isImporting else { return }
         cancelActiveOperation()
         isImporting = true
+        lastSummary = nil
+        resultText = nil
+        retryFailed = nil
+        batchID = UUID()
         lastError = nil
         downloadProgress = 0
 
@@ -526,7 +636,7 @@ final class PhotoTransferService: ObservableObject {
             }
             let modelToken = CameraAssetCatalog.modelTitle(forCameraNamed: cameraModel)
                 .replacingOccurrences(of: " ", with: "")
-            let source = PhotoLibrarySource(model: modelToken.isEmpty ? "X100VI" : modelToken) { msg in
+            let source = PhotoLibrarySource(model: modelToken.isEmpty ? "X100VI" : modelToken) { [weak self] msg in
                 Task { @MainActor [weak self] in self?.log(msg) }
             }
             let opts = ImportOptions(
@@ -542,45 +652,58 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
-    private func runImporter(source: any PhotoSource, options: ImportOptions) async {
-        do {
-            let summary = try await PhotoImporter.run(source: source, library: library, options: options) { event in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    switch event {
-                    case .note(let s):
-                        self.statusMessage = s
-                        self.log(s)
-                    case .listed(let total):
-                        self.statusMessage = "Found \(total) candidate files…"
-                    case .planned(let plan):
-                        self.statusMessage = "Importing \(plan.toFetch) new (\(plan.already) already here)…"
-                    case .downloading(let item, let idx, let of):
-                        self.currentFileLabel = "\(item.name) (\(idx)/\(of))"
-                        self.downloadProgress = Double(idx - 1) / Double(max(1, of))
-                    case .saved(let item, let url, let bytes, _):
-                        self.log("Imported \(item.name) (\(bytes / 1024) KB)")
-                        if self.autoSaveToPhotos && (item.kind == .jpeg || item.kind == .heif || item.kind == .movie),
-                           source.route != .photos {
-                            Task { try? await self.saveToPhotosLibrary(url: url, kind: item.kind) }
-                        }
-                    case .failed(let item, let reason):
-                        self.log("Failed \(item.name): \(reason)")
-                    case .skipped, .thumbnail, .progress:
-                        break
+    private func runImporter(source: any PhotoSource, options: ImportOptions, folder: URL? = nil) async {
+        // Drain ordered callbacks before publishing the final summary.
+        let (events, continuation) = AsyncStream<ImportEvent>.makeStream()
+        let consumer = Task { () -> (failed: [ImportItem], extraSkips: Int) in
+            var extraSkips = 0
+            var downloading: String?
+            var failed: [ImportItem] = []
+            for await event in events {
+                switch event {
+                case .note(let message): statusMessage = message
+                case .listed(let total): statusMessage = "Found \(total) candidate files…"
+                case .planned(let plan): statusMessage = "Importing \(plan.toFetch) new…"
+                case .downloading(let item, let idx, let count):
+                    downloading = item.id
+                    currentFileLabel = "\(item.name) (\(idx)/\(count))"
+                    downloadProgress = Double(idx - 1) / Double(max(1, count))
+                case .saved(let item, let url, _, _):
+                    if autoSaveToPhotos, source.route != .photos, [.jpeg, .heif, .movie].contains(item.kind) {
+                        do { try await saveToPhotosLibrary(url: url, kind: item.kind) }
+                        catch { lastError = "Saved in Koma only: \(error.localizedDescription)" }
                     }
+                case .failed(let item, let reason):
+                    log("Failed \(item.name): \(reason)")
+                    if downloading == item.id { failed.append(item) }
+                case .skipped(let item, _):
+                    // Files re-dated from their EXIF are skipped after planning.
+                    if downloading == item.id { extraSkips += 1 }
+                case .thumbnail, .progress: break
                 }
             }
+            return (failed, extraSkips)
+        }
+        defer { reloadLibrary() }
+        do {
+            let summary = try await PhotoImporter.run(source: source, library: library, options: options) {
+                continuation.yield($0)
+            }
+            continuation.finish()
+            let (failed, extraSkips) = await consumer.value
             lastSummary = summary
-            downloadProgress = 1
-            statusMessage = "Imported \(summary.saved.count) files (\(ByteCountFormatter.string(fromByteCount: Int64(summary.bytes), countStyle: .file)))"
-            reloadLibrary()
-        } catch is CancellationError {
-            statusMessage = "Cancelled"
+            if !summary.interrupted { downloadProgress = 1 }
+            finishBatch(saved: summary.saved.count, skipped: summary.plan.already + extraSkips,
+                        failed: summary.failures.count, cancelled: summary.interrupted || Task.isCancelled)
+            if !failed.isEmpty {
+                retryFailed = { [weak self] in self?.downloadItems(failed, retrySource: source, folder: folder) }
+            }
         } catch {
-            lastError = "\(error)"
-            statusMessage = nil
-            log("Import failed: \(error)")
+            continuation.finish()
+            _ = await consumer.value
+            resultText = Task.isCancelled ? String(localized: "Cancelled") : nil
+            statusMessage = resultText
+            if !Task.isCancelled { lastError = error.localizedDescription }
         }
     }
 
@@ -598,6 +721,7 @@ final class PhotoTransferService: ObservableObject {
         activeUSBSource = nil
         activeJoinedSSID = nil
 
+        retryFailed = nil
         remoteItems = []
         thumbnails = [:]
         selectedItemIDs = []
@@ -624,12 +748,12 @@ final class PhotoTransferService: ObservableObject {
     func reloadLibrary() {
         isLoadingLibrary = true
         let root = Self.libraryRoot
-        Task.detached(priority: .utility) {
-            let groups = Self.scanLocalLibrary(at: root)
-            await MainActor.run { [weak self] in
-                self?.importedDays = groups
-                self?.isLoadingLibrary = false
-            }
+        libraryScan?.cancel()
+        libraryScan = Task { [weak self] in
+            let groups = await Task.detached(priority: .utility) { Self.scanLocalLibrary(at: root) }.value
+            guard !Task.isCancelled else { return }
+            self?.importedDays = groups
+            self?.isLoadingLibrary = false
         }
     }
 
@@ -741,7 +865,8 @@ final class PhotoTransferService: ObservableObject {
                     cameraModel: exif?.model ?? entry?.camera,
                     route: entry?.route,
                     exif: exif,
-                    look: look
+                    look: look,
+                    metadata: kind == .movie ? PhotoMetadata() : PhotoMetadata(url: file)
                 ))
             }
 
@@ -800,10 +925,10 @@ extension PhotoTransferService {
         try? FileManager.default.createDirectory(at: sampleDir, withIntermediateDirectories: true)
 
         var photos: [ImportedPhoto] = []
-        for spec in specs {
+        for (index, spec) in specs.enumerated() {
             let fileURL = sampleDir.appendingPathComponent(spec.name)
             let data = Self.renderSampleJPEG(
-                colors: spec.colors,
+                index: index, colors: spec.colors,
                 shutter: spec.shutter,
                 aperture: spec.aperture,
                 iso: spec.iso
@@ -821,7 +946,8 @@ extension PhotoTransferService {
                 cameraModel: "X-E5",
                 route: "sample",
                 exif: exif,
-                look: .filmSimulation(spec.sim)
+                look: .filmSimulation(spec.sim),
+                metadata: PhotoMetadata(url: fileURL)
             ))
         }
 
@@ -833,7 +959,7 @@ extension PhotoTransferService {
     }
 
     private static func renderSampleJPEG(
-        colors: [UIColor],
+        index: Int, colors: [UIColor],
         shutter: Double,
         aperture: Double,
         iso: Int
@@ -874,7 +1000,13 @@ extension PhotoTransferService {
                 kCGImagePropertyExifExposureTime: shutter,
                 kCGImagePropertyExifFNumber: aperture,
                 kCGImagePropertyExifISOSpeedRatings: [iso],
-                kCGImagePropertyExifDateTimeOriginal: "2026:12:21 16:42:10",
+                kCGImagePropertyExifDateTimeOriginal: String(format: "2026:12:21 %02d:42:10", 17 - index),
+                kCGImagePropertyExifFocalLength: [23, 23, 35, 18, 56, 23][index],
+            ],
+            kCGImagePropertyGPSDictionary: [
+                kCGImagePropertyGPSLatitudeRef: "N", kCGImagePropertyGPSLongitudeRef: "E",
+                kCGImagePropertyGPSLatitude: 31.20583 + Double(index / 2) * 0.004,
+                kCGImagePropertyGPSLongitude: 121.44612 + Double(index / 2) * 0.006,
             ],
         ]
         CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)

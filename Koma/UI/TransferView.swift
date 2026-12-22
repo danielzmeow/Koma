@@ -38,14 +38,10 @@ struct TransferView: View {
         return "Fujifilm"
     }
 
-    private var allImportedPhotos: [ImportedPhoto] {
-        transfer.importedDays.flatMap(\.photos)
-    }
-
     private var availableFilmFilters: [String] {
         var counts: [String: Int] = [:]
-        for photo in allImportedPhotos {
-            if let label = photo.filmSimulationLabel {
+        for frame in transfer.frames {
+            if let label = frame.film {
                 counts[label, default: 0] += 1
             }
         }
@@ -55,9 +51,9 @@ struct TransferView: View {
         }.map(\.key)
     }
 
-    private var filteredImportedPhotos: [ImportedPhoto] {
-        guard let filter = selectedFilmFilter else { return allImportedPhotos }
-        return allImportedPhotos.filter { $0.filmSimulationLabel == filter }
+    private var filteredFrames: [LocalFrame] {
+        guard let filter = selectedFilmFilter else { return transfer.frames }
+        return transfer.frames.filter { $0.film == filter }
     }
 
     var body: some View {
@@ -72,6 +68,16 @@ struct TransferView: View {
                         }
 
                         optionsSummaryRow
+                        if let result = transfer.resultText {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(result).font(.subheadline.monospacedDigit())
+                                if let retry = transfer.retryFailed {
+                                    Button("Retry Failed", action: retry).disabled(transfer.isImporting)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .komaCard(cornerRadius: 16, padding: 14)
+                        }
 
                         if let creds = transfer.wifiCredentials {
                             wifiCredentialsBar(creds)
@@ -81,11 +87,11 @@ struct TransferView: View {
                             promptBanner(prompt)
                         }
 
-                        if transfer.wifiPhase.isConnected && !transfer.remoteItems.isEmpty {
+                        if transfer.wifiPhase.isConnected {
                             remoteGallerySection
                         }
 
-                        if !allImportedPhotos.isEmpty {
+                        if !transfer.frames.isEmpty {
                             emulsionFilterBar
                         }
 
@@ -444,7 +450,7 @@ struct TransferView: View {
     private var emulsionFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
-                filterChip(title: "All \(allImportedPhotos.count)", dotColor: nil, isSelected: selectedFilmFilter == nil) {
+                filterChip(title: "All \(transfer.frames.count)", dotColor: nil, isSelected: selectedFilmFilter == nil) {
                     withAnimation(.snappy(duration: 0.2)) { selectedFilmFilter = nil }
                 }
 
@@ -491,9 +497,9 @@ struct TransferView: View {
 
     private var gallerySection: some View {
         Group {
-            if allImportedPhotos.isEmpty {
+            if transfer.frames.isEmpty {
                 emptyGalleryCard
-            } else if filteredImportedPhotos.isEmpty {
+            } else if filteredFrames.isEmpty {
                 VStack(spacing: 8) {
                     Text("No frames match \(selectedFilmFilter ?? "")")
                         .font(.subheadline.weight(.semibold))
@@ -511,9 +517,15 @@ struct TransferView: View {
                     GridItem(.flexible(), spacing: 11),
                 ]
                 LazyVGrid(columns: columns, spacing: 14) {
-                    ForEach(filteredImportedPhotos) { photo in
-                        GalleryFrameCard(photo: photo)
-                            .onTapGesture { inspectedPhoto = photo }
+                    ForEach(filteredFrames) { frame in
+                        GalleryFrameCard(photo: frame.primary)
+                            .onTapGesture { inspectedPhoto = frame.primary }
+                            .overlay(alignment: .topLeading) {
+                                if let raw = frame.raw {
+                                    Button(frame.primary.kind == .heif ? "RAW + HEIF" : "RAW + JPEG") { inspectedPhoto = raw }
+                                        .font(.caption2.bold()).buttonStyle(.borderedProminent).padding(6)
+                                }
+                            }
                     }
                 }
             }
@@ -577,7 +589,7 @@ struct TransferView: View {
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .tracking(1.2)
                     .foregroundStyle(.secondary)
-                Text("\(transfer.remoteItems.count)")
+                Text("\(transfer.remoteFrames.count)")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(Color.komaActive)
                 Spacer()
@@ -589,6 +601,7 @@ struct TransferView: View {
                     }
                 }
                 .font(.caption.weight(.semibold))
+                .disabled(transfer.isImporting || transfer.remoteItems.isEmpty)
             }
 
             HStack(spacing: 10) {
@@ -607,9 +620,9 @@ struct TransferView: View {
                 .disabled(transfer.selectedItemIDs.isEmpty || transfer.isImporting)
 
                 Button {
-                    transfer.downloadAllRemote()
+                    transfer.importNew(todayOnly: false)
                 } label: {
-                    Text("Import All")
+                    Text("Import New")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 16)
@@ -624,16 +637,36 @@ struct TransferView: View {
                 .disabled(transfer.isImporting)
             }
 
+            Button {
+                transfer.importNew(todayOnly: true)
+            } label: {
+                Label("Today’s Shots", systemImage: "calendar")
+            }
+            .disabled(transfer.isImporting)
             let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
             LazyVGrid(columns: columns, spacing: 6) {
-                ForEach(transfer.remoteItems) { item in
+                ForEach(transfer.remoteFrames) { frame in
+                    let item = frame.primary
                     RemoteThumbCell(
                         item: item,
                         thumbData: transfer.thumbnails[item.id],
                         isSelected: transfer.selectedItemIDs.contains(item.id)
                     )
                     .onAppear { transfer.loadThumbnailIfNeeded(for: item) }
-                    .onTapGesture { transfer.toggleSelection(item) }
+                    .allowsHitTesting(!transfer.isImporting)
+                    .overlay(alignment: .bottomLeading) {
+                        if frame.raw != nil {
+                            Text(item.kind == .heif ? "RAW + HEIF" : "RAW + JPEG").font(.caption2.bold()).padding(4)
+                                .background(.thinMaterial, in: Capsule()).padding(4)
+                        }
+                    }
+                    .onTapGesture {
+                        let selected = transfer.selectedItemIDs.contains(item.id)
+                        transfer.toggleSelection(item)
+                        if let raw = frame.raw, transfer.selectedItemIDs.contains(raw.id) == selected {
+                            transfer.toggleSelection(raw)
+                        }
+                    }
                 }
             }
         }
@@ -1012,7 +1045,7 @@ private struct RemoteThumbCell: View {
 
 // MARK: - Photo Telemetry Sheet
 
-private struct ImportedPhotoDetailSheet: View {
+struct ImportedPhotoDetailSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let photo: ImportedPhoto
@@ -1069,6 +1102,13 @@ private struct ImportedPhotoDetailSheet: View {
                             Text(photo.fileName)
                                 .font(.headline.monospaced())
 
+                            if let point = photo.metadata.coordinate {
+                                Label(String(format: "%.5f°, %.5f°", point.latitude, point.longitude),
+                                      systemImage: "location.fill").foregroundStyle(Color.komaActive)
+                            } else if photo.kind != .movie {
+                                Label(photo.metadata.readable ? "No GPS in EXIF" : "GPS unavailable",
+                                      systemImage: "location.slash").foregroundStyle(.secondary)
+                            }
                             if let exif = photo.exif {
                                 KomaTelemetryWell(cells: [
                                     .init(label: "SHUTTER", value: exif.exposureTime.map { $0 < 1 ? "1/\(Int((1 / $0).rounded()))s" : String(format: "%.1fs", $0) } ?? "—"),
