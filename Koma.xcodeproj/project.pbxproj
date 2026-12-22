@@ -14,6 +14,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		BA1100012FD2000100A608D3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BF6775062FD11BD200A608D3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BF67750D2FD11BD200A608D3;
+			remoteInfo = Koma;
+		};
 		BF6775782FD1239100A608D3 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = BF6775062FD11BD200A608D3 /* Project object */;
@@ -38,6 +45,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		BA1100032FD2000100A608D3 /* KomaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KomaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BF67750E2FD11BD200A608D3 /* Koma.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Koma.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BF6775682FD1238F00A608D3 /* KomaLiveActivityExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KomaLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BF67756A2FD1238F00A608D3 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
@@ -63,6 +71,11 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		BA1100042FD2000100A608D3 /* KomaTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = KomaTests;
+			sourceTree = "<group>";
+		};
 		BF6775102FD11BD200A608D3 /* Koma */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -106,6 +119,7 @@
 			isa = PBXGroup;
 			children = (
 				BF6775102FD11BD200A608D3 /* Koma */,
+				BA1100042FD2000100A608D3 /* KomaTests */,
 				BF67756E2FD1238F00A608D3 /* KomaLiveActivity */,
 				BF6775692FD1238F00A608D3 /* Frameworks */,
 				BF67750F2FD11BD200A608D3 /* Products */,
@@ -116,6 +130,7 @@
 			isa = PBXGroup;
 			children = (
 				BF67750E2FD11BD200A608D3 /* Koma.app */,
+				BA1100032FD2000100A608D3 /* KomaTests.xctest */,
 				BF6775682FD1238F00A608D3 /* KomaLiveActivityExtension.appex */,
 			);
 			name = Products;
@@ -133,6 +148,25 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		BA1100062FD2000100A608D3 /* KomaTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BA1100072FD2000100A608D3 /* Build configuration list for PBXNativeTarget "KomaTests" */;
+			buildPhases = (
+				BA1100052FD2000100A608D3 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BA1100022FD2000100A608D3 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				BA1100042FD2000100A608D3 /* KomaTests */,
+			);
+			name = KomaTests;
+			productName = KomaTests;
+			productReference = BA1100032FD2000100A608D3 /* KomaTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		BF67750D2FD11BD200A608D3 /* Koma */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = BF6775192FD11BD300A608D3 /* Build configuration list for PBXNativeTarget "Koma" */;
@@ -217,6 +251,7 @@
 			projectRoot = "";
 			targets = (
 				BF67750D2FD11BD200A608D3 /* Koma */,
+				BA1100062FD2000100A608D3 /* KomaTests */,
 				BF6775672FD1238F00A608D3 /* KomaLiveActivityExtension */,
 			);
 		};
@@ -240,6 +275,13 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		BA1100052FD2000100A608D3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		BF67750A2FD11BD200A608D3 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -257,6 +299,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		BA1100022FD2000100A608D3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BF67750D2FD11BD200A608D3 /* Koma */;
+			targetProxy = BA1100012FD2000100A608D3 /* PBXContainerItemProxy */;
+		};
 		BF6775792FD1239100A608D3 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = BF6775672FD1238F00A608D3 /* KomaLiveActivityExtension */;
@@ -265,6 +312,30 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		BA1100082FD2000100A608D3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = net.danielz.KomaTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Koma.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Koma";
+			};
+			name = Debug;
+		};
+		BA1100092FD2000100A608D3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = net.danielz.KomaTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Koma.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Koma";
+			};
+			name = Release;
+		};
 		BF6775172FD11BD300A608D3 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -533,6 +604,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		BA1100072FD2000100A608D3 /* Build configuration list for PBXNativeTarget "KomaTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BA1100082FD2000100A608D3 /* Debug */,
+				BA1100092FD2000100A608D3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		BF6775092FD11BD200A608D3 /* Build configuration list for PBXProject "Koma" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
