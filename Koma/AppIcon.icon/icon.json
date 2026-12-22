@@ -1,42 +1,122 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "extended-gray:0.00000,1.00000",
-      "extended-gray:0.00000,1.00000"
-    ],
-    "orientation" : {
-      "start" : {
-        "x" : 0.5,
-        "y" : 0
-      },
-      "stop" : {
-        "x" : 0.5,
-        "y" : 0.7
-      }
-    }
-  },
-  "groups" : [
+  "fill-specializations": [
     {
-      "layers" : [
-        {
-          "image-name" : "ChatGPT Image Jun 4, 2026, 07_22_25 AM.png",
-          "name" : "ChatGPT Image Jun 4, 2026, 07_22_25 AM"
+      "value": {
+        "linear-gradient": [
+          "srgb:0.155,0.168,0.195,1.000",
+          "srgb:0.068,0.074,0.088,1.000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0.0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1.0
+          }
         }
-      ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.5
-      },
-      "translucency" : {
-        "enabled" : true,
-        "value" : 0.5
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.105,0.114,0.133,1.000",
+          "srgb:0.040,0.043,0.052,1.000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0.0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1.0
+          }
+        }
       }
     }
   ],
-  "supported-platforms" : {
-    "circles" : [
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "a_dot.svg",
+          "name": "Optical Core"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.3
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.15
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "a_ring.svg",
+          "name": "Focus Lock Ring"
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.55
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.38
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "a_brackets.svg",
+          "name": "OVF Brightlines"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.42
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.2
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "a_bed.svg",
+          "name": "Frame Glass Plate"
+        }
+      ],
+      "blur-material": 0.3,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.48
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
       "watchOS"
     ],
-    "squares" : "shared"
+    "squares": "shared"
   }
 }

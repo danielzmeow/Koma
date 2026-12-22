@@ -1,0 +1,124 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.990,0.992,0.996,1.000",
+          "srgb:0.906,0.916,0.936,1.000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0.0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1.0
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.125,0.132,0.152,1.000",
+          "srgb:0.052,0.056,0.068,1.000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0.0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1.0
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "b_marks.svg",
+          "name": "Frame Reticle"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.25
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.15
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "b_front_fg.svg",
+          "name": "Fujifilm Emerald Slide"
+        }
+      ],
+      "blur-material": 0.35,
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.42
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.52
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "b_mid_nc.svg",
+          "name": "Classic Neg Slide"
+        }
+      ],
+      "blur-material": 0.3,
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.38
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.56
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "b_back_cc.svg",
+          "name": "Classic Chrome Slide"
+        }
+      ],
+      "blur-material": 0.25,
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.34
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.52
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

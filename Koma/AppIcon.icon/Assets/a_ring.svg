@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+  <linearGradient id="emGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+    <stop offset="0%" stop-color="#3FE88A"/>
+    <stop offset="100%" stop-color="#149A52"/>
+  </linearGradient>
+</defs>
+<path d="M 394.00 512.00 A 118.00 118.00 0 1 1 630.00 512.00 A 118.00 118.00 0 1 1 394.00 512.00 Z M 434.00 512.00 A 78.00 78.00 0 1 0 590.00 512.00 A 78.00 78.00 0 1 0 434.00 512.00 Z" fill-rule="evenodd" fill="url(#emGrad)"/>
+</svg>

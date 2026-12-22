@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+  <linearGradient id="platGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+    <stop offset="0%" stop-color="#FFFFFF"/>
+    <stop offset="100%" stop-color="#CBD2DC"/>
+  </linearGradient>
+</defs>
+  <g fill="none" stroke="url(#platGrad)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 204 444 V 358 A 48 48 0 0 1 252 310 H 338"/>
+    <path d="M 686 310 H 772 A 48 48 0 0 1 820 358 V 444"/>
+    <path d="M 204 580 V 666 A 48 48 0 0 0 252 714 H 338"/>
+    <path d="M 686 714 H 772 A 48 48 0 0 0 820 666 V 580"/>
+  </g>
+</svg>

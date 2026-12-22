@@ -18,6 +18,8 @@ struct SettingsView: View {
     @State private var writesSpeed = PairedCameraStore.writesSpeed
     @State private var backgroundActive = PairedCameraStore.backgroundActive
     @State private var confirmingForget = false
+    @State private var currentAppIcon: KomaAppIcon = .current
+
 
     var body: some View {
         NavigationStack {
@@ -127,6 +129,30 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Appearance") {
+                    NavigationLink {
+                        AppIconPickerView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(currentAppIcon.previewAssetName)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(1, contentMode: .fit)
+                                .frame(width: 30, height: 30)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Color.komaHairline, lineWidth: 0.5)
+                                )
+                            Text("App Icon")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(currentAppIcon.title)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 Section("About") {
                     LabeledContent("App", value: "Koma")
                     LabeledContent("Bundle ID", value: Bundle.main.bundleIdentifier ?? "net.danielz.Koma")
@@ -137,6 +163,7 @@ struct SettingsView: View {
             .background(KomaBackground())
             .komaNavTitle("Settings")
         }
+        .onAppear { currentAppIcon = .current }
         .onDisappear { PairedCameraStore.identityName = identityName }
         .confirmationDialog(
             "Forget \(model.camera.pairedCamera?.displayName ?? "Camera")?",
