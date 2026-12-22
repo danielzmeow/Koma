@@ -76,7 +76,9 @@ final class AppModel: ObservableObject {
 
         camera.onPaired = { [weak self] in self?.startLiveActivityIfPaired() }
         camera.locationProvider = { [weak self] in self?.location.location }
+        camera.onLocationRequested = { [weak self] in self?.location.requestFixWindow() }
         camera.onLog = { [weak self] line in self?.appendLog(line) }
+        location.onLog = { [weak self] line in self?.appendLog(line) }
         transfer.onLog = { [weak self] line in self?.appendLog(line) }
         studio.onLog = { [weak self] line in self?.appendLog(line) }
 

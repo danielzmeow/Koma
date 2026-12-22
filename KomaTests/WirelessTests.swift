@@ -348,6 +348,56 @@ extension WirelessTests {
         #expect(!denied.allowsBackgroundUpdates)
         #expect(!denied.keepBackgroundActivitySession)
     }
+
+    @Test func locationDemandWindowSleepsWhenCameraIdleInBackgroundAndWakesOnDemand() async throws {
+        var inBackground = true
+        var logs: [String] = []
+        let service = LocationService(idleTimeout: .milliseconds(80), isInBackground: { inBackground })
+        service.onLog = { logs.append($0) }
+
+        // Disarmed requests must be ignored.
+        service.requestFixWindow()
+        #expect(!service.isArmed && !service.isUpdating)
+
+        // Starting in background opens a demand window, then auto-sleeps when camera is idle.
+        service.start()
+        #expect(service.isArmed && service.isUpdating)
+        try await wait { !service.isUpdating }
+        #expect(service.isArmed && !service.isUpdating)
+        #expect(logs.last == "GPS paused (camera idle).")
+
+        // Camera geotag request wakes GPS again and extends the window while requests keep arriving.
+        service.requestFixWindow()
+        #expect(service.isUpdating)
+        #expect(logs.last == "GPS resumed (camera request).")
+        try await Task.sleep(for: .milliseconds(45))
+        service.requestFixWindow()
+        try await Task.sleep(for: .milliseconds(45))
+        #expect(service.isUpdating)
+
+        // Once requests stop, it returns to sleep.
+        try await wait { !service.isUpdating }
+        #expect(service.isArmed && !service.isUpdating)
+
+        // Entering foreground wakes GPS and keeps it running without idle sleep.
+        inBackground = false
+        service.handleWillEnterForeground()
+        #expect(service.isUpdating)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(service.isUpdating)
+
+        // Backgrounding re-arms the idle sleep countdown.
+        inBackground = true
+        service.handleDidEnterBackground()
+        try await wait { !service.isUpdating }
+        #expect(service.isArmed && !service.isUpdating)
+
+        // Stopping disarms completely.
+        service.stop()
+        #expect(!service.isArmed && !service.isUpdating)
+        service.requestFixWindow()
+        #expect(!service.isUpdating)
+    }
 }
 
 @MainActor

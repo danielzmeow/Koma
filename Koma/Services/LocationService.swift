@@ -68,16 +68,23 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// Human-readable place name for the current fix (reverse-geocoded).
     @Published private(set) var placeName: String?
 
+    /// True while a geotag-capable camera session is active (even if GPS is sleeping between requests).
+    private(set) var isArmed = false
+    /// True while `CLLocationManager` is actively streaming updates.
+    private(set) var isUpdating = false
+
     private let manager = CLLocationManager()
+    private let idleTimeout: Duration
+    private let isInBackground: () -> Bool
     private var backgroundSession: Any?
-    private var isRunning = false
     private var anchor: CLLocation?
     private var refresh: Task<Void, Never>?
-    private var foregroundCancellable: AnyCancellable?
+    private var idleSleepTask: Task<Void, Never>?
+    private var lifecycleCancellables: Set<AnyCancellable> = []
 
     // Limit stationary callbacks but periodically reacquire a fix before it expires.
     private func adapt(to fix: CLLocation) {
-        guard isRunning else { return }
+        guard isUpdating else { return }
         if fix.horizontalAccuracy > 30 || fix.speed > 1 || anchor.map({ fix.distance(from: $0) > 15 }) != false {
             anchor = fix
             manager.distanceFilter = kCLDistanceFilterNone
@@ -101,8 +108,15 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     /// Called on every fresh fix (main actor).
     var onLocation: ((CLLocation) -> Void)?
+    /// Log sink (line-oriented), main actor.
+    var onLog: ((String) -> Void)?
 
-    override init() {
+    init(
+        idleTimeout: Duration = .seconds(45),
+        isInBackground: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }
+    ) {
+        self.idleTimeout = idleTimeout
+        self.isInBackground = isInBackground
         authorization = manager.authorizationStatus
         super.init()
         manager.delegate = self
@@ -111,12 +125,21 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         manager.activityType = .otherNavigation
         manager.showsBackgroundLocationIndicator = false
 
-        foregroundCancellable = NotificationCenter.default
+        NotificationCenter.default
             .publisher(for: UIApplication.willEnterForegroundNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.syncBackgroundLocationPolicy()
+                self?.handleWillEnterForeground()
             }
+            .store(in: &lifecycleCancellables)
+
+        NotificationCenter.default
+            .publisher(for: UIApplication.didEnterBackgroundNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.handleDidEnterBackground()
+            }
+            .store(in: &lifecycleCancellables)
     }
 
     func requestAuthorization() {
@@ -130,35 +153,112 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         }
     }
 
-    /// Begin delivering fixes. Idempotent — safe to call whenever the camera
-    /// connects. We deliberately do **not** use significant-location-change
-    /// monitoring: that would relaunch the app after a force-quit just because
-    /// the user moved. Instead the camera's BLE state restoration wakes us when
-    /// the camera reappears, and location only runs while a camera is connected.
+    /// Arm location delivery for an active geotag-capable camera connection and
+    /// open an initial demand window. In the background, GPS automatically sleeps
+    /// after `idleTimeout` without camera `locationRequest` traffic and wakes on
+    /// the next request. We deliberately do **not** use significant-location-change
+    /// monitoring so force-quitting never relaunches the app due to movement.
     func start() {
-        guard !isRunning else { return }
-        isRunning = true
+        guard !isArmed else { return }
+        isArmed = true
+        wakeForDemand(reason: nil)
+    }
+
+    /// Wake GPS (if sleeping) and extend the background demand window when the
+    /// camera actively requests a geotag fix.
+    func requestFixWindow() {
+        guard isArmed else { return }
+        wakeForDemand(reason: "camera request")
+    }
+
+    func stop() {
+        guard isArmed || isUpdating else { return }
+        isArmed = false
+        cancelIdleSleep()
+        sleepUpdates(reason: nil)
+    }
+
+    func handleWillEnterForeground() {
+        cancelIdleSleep()
+        if isArmed {
+            wakeForDemand(reason: "foreground")
+        } else {
+            syncBackgroundLocationPolicy()
+        }
+    }
+
+    func handleDidEnterBackground() {
+        syncBackgroundLocationPolicy()
+        if isArmed, isUpdating {
+            scheduleIdleSleep()
+        }
+    }
+
+    private func wakeForDemand(reason: String?) {
+        guard isArmed else { return }
+        let wasSleeping = !isUpdating
+        beginLocationUpdatesIfNeeded()
+        if wasSleeping, let reason {
+            onLog?("GPS resumed (\(reason)).")
+        }
+        if isInBackground() {
+            scheduleIdleSleep()
+        } else {
+            cancelIdleSleep()
+        }
+    }
+
+    private func beginLocationUpdatesIfNeeded() {
+        guard !isUpdating else {
+            syncBackgroundLocationPolicy()
+            return
+        }
+        isUpdating = true
         syncBackgroundLocationPolicy()
         manager.startUpdatingLocation()
     }
 
-    func stop() {
-        guard isRunning else { return }
-        isRunning = false
+    private func sleepUpdates(reason: String?) {
+        guard isUpdating else {
+            syncBackgroundLocationPolicy()
+            return
+        }
+        isUpdating = false
         refresh?.cancel()
         refresh = nil
         anchor = nil
         manager.distanceFilter = kCLDistanceFilterNone
         manager.stopUpdatingLocation()
         syncBackgroundLocationPolicy()
+        if let reason {
+            onLog?("GPS paused (\(reason)).")
+        }
+    }
+
+    private func scheduleIdleSleep() {
+        idleSleepTask?.cancel()
+        let timeout = idleTimeout
+        idleSleepTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: timeout)
+            } catch {
+                return
+            }
+            guard let self, self.isArmed, self.isUpdating, self.isInBackground() else { return }
+            self.sleepUpdates(reason: "camera idle")
+        }
+    }
+
+    private func cancelIdleSleep() {
+        idleSleepTask?.cancel()
+        idleSleepTask = nil
     }
 
     private func syncBackgroundLocationPolicy() {
-        let inBackground = UIApplication.shared.applicationState == .background
         let policy = BackgroundPolicy.resolve(
             authorization: authorization,
-            isRunning: isRunning,
-            inBackground: inBackground
+            isRunning: isUpdating,
+            inBackground: isInBackground()
         )
         manager.allowsBackgroundLocationUpdates = policy.allowsBackgroundUpdates
         manager.showsBackgroundLocationIndicator = policy.showsBackgroundIndicator
@@ -196,7 +296,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     nonisolated func locationManager(_: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let latest = locations.last, latest.horizontalAccuracy >= 0, abs(latest.timestamp.timeIntervalSinceNow) < 30 else { return }
         MainActor.assumeIsolated {
-            guard isRunning else { return }
+            guard isUpdating else { return }
             adapt(to: latest)
             location = latest
             onLocation?(latest)

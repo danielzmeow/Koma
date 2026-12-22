@@ -58,6 +58,8 @@ final class GeotagCameraService: NSObject, ObservableObject {
 
     /// Provider for the latest location, queried lazily when needed.
     var locationProvider: (() -> CLLocation?)?
+    /// Invoked whenever the connected camera explicitly requests a geotag fix.
+    var onLocationRequested: (() -> Void)?
     /// Log sink (line-oriented), main actor.
     var onLog: ((String) -> Void)?
 
@@ -556,6 +558,7 @@ extension GeotagCameraService: CBPeripheralDelegate {
                   let (key, data) = bridge?.didUpdate(characteristic, error: error), state == .ready else { return }
             if key == Self.batteryLevel { updateBattery(data) }
             if key == FujiBLE.locationRequest, data.starts(with: FujifilmProtocol.geotagRequested) {
+                onLocationRequested?()
                 locationUpdated()
             }
         }
