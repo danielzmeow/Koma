@@ -14,6 +14,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 private enum StudioDestination: Hashable {
+    case journal
     case recipes
     case rawLab
     case filmStats
@@ -39,7 +40,7 @@ struct StudioView: View {
 
     private var totalStatsFrames: Int {
         if let counts = studio.lookCounts { return counts.frames }
-        return model.transfer.importedDays.reduce(0) { $0 + $1.photos.count }
+        return model.transfer.frames.count
     }
 
     private var topEmulsionBars: [(color: Color, fraction: CGFloat)] {
@@ -52,7 +53,7 @@ struct StudioView: View {
                 )
             }
         }
-        let photos = model.transfer.importedDays.flatMap(\.photos)
+        let photos = model.transfer.frames.map(\.primary)
         var tally: [String: Int] = [:]
         for p in photos {
             if let sim = p.filmSimulationLabel { tally[sim, default: 0] += 1 }
@@ -88,6 +89,15 @@ struct StudioView: View {
                             filmStatsBentoCard
                         }
 
+                        Button { path.append(.journal) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "map.fill").foregroundStyle(Color.komaActive)
+                                Text("Photo Journal").font(.headline)
+                                Spacer()
+                                Text("\(model.transfer.frames.count)").monospacedDigit().foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                            }.komaCard(cornerRadius: 20, padding: 18)
+                        }.buttonStyle(.plain)
                         backupBentoCard
                     }
                     .padding(.horizontal, 20)
@@ -105,6 +115,8 @@ struct StudioView: View {
             }
             .navigationDestination(for: StudioDestination.self) { dest in
                 switch dest {
+                case .journal:
+                    PhotoJournal(transfer: model.transfer)
                 case .recipes:
                     RecipesWorkspaceView()
                 case .rawLab:
