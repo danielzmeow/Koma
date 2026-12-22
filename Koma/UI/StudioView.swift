@@ -747,7 +747,7 @@ private struct RecipesWorkspaceView: View {
                 KomaTelemetryWell(cells: [
                     .init(label: "WB SHIFT", value: wbShort),
                     .init(label: "TONE", value: toneShort),
-                    .init(label: "GRAIN", value: recipe.grain == .off ? "Off" : recipe.grain.rawValue.replacingOccurrences(of: " ", with: "·")),
+                    .init(label: "GRAIN", value: recipe.grain == .off ? String(localized: "Off") : recipe.grain.rawValue.replacingOccurrences(of: " ", with: "·")),
                 ])
 
                 HStack(spacing: 8) {
@@ -1004,7 +1004,7 @@ private struct RawLabWorkspaceView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(output.recipeName)
                                         .font(.subheadline.weight(.bold))
-                                    Text(String(format: "Rendered in %.2fs", output.totalMs / 1000))
+                                    Text("Rendered in \(output.totalMs / 1000, specifier: "%.2f")s")
                                         .font(.caption2.monospaced())
                                         .foregroundStyle(.secondary)
                                 }
@@ -1309,7 +1309,7 @@ private struct BackupWorkspaceView: View {
                                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                                 .foregroundStyle(.secondary)
                                                 .frame(width: 26, alignment: .leading)
-                                            Text(rec.name?.isEmpty == false ? (rec.name ?? "") : "(empty)")
+                                            Text(rec.name?.isEmpty == false ? (rec.name ?? "") : String(localized: "(empty)"))
                                                 .font(.caption.weight(.semibold).monospaced())
                                             Spacer()
                                             if let decoded = studio.inspectedFile {
@@ -1465,7 +1465,7 @@ private struct NewRecipeSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         let recipe = Recipe(
-                            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled" : name,
+                            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "Untitled") : name,
                             filmSim: filmSim,
                             grain: grain,
                             colorChrome: colorChrome,

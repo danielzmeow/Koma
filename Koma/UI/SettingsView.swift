@@ -53,7 +53,7 @@ struct SettingsView: View {
                         set: { model.transfer.autoSaveToPhotos = $0 }
                     ))
                         .tint(.green)
-                    LabeledContent("Library Folder", value: "On My iPhone / Koma")
+                    LabeledContent("Library Folder", value: String(localized: "On My iPhone / Koma"))
                 }
 
                 Section("Camera") {
@@ -172,7 +172,7 @@ struct SettingsView: View {
         .onAppear { currentAppIcon = .current }
         .onDisappear { PairedCameraStore.identityName = identityName }
         .confirmationDialog(
-            "Forget \(model.camera.pairedCamera?.displayName ?? "Camera")?",
+            "Forget \(model.camera.pairedCamera?.displayName ?? String(localized: "Camera"))?",
             isPresented: $confirmingForget,
             titleVisibility: .visible
         ) {

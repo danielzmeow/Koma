@@ -20,7 +20,7 @@ struct SupportedCameraSeries: Identifiable, Sendable {
 enum SupportedDevices {
     static let all: [SupportedCameraSeries] = [
         SupportedCameraSeries(
-            family: "X Series",
+            family: String(localized: "X Series"),
             models: [
                 "X100VI", "X100V", "X-E5", "X-E4",
                 "X-T5", "X-T50", "X-T4", "X-T3",
@@ -28,21 +28,21 @@ enum SupportedDevices {
                 "X-H2", "X-H2S", "X-H1",
                 "X-Pro3", "X-T30 II", "X-T200",
             ],
-            note: "Live BLE GPS geotagging, Wi-Fi photo transfer via BLE wake, BLE settings backup, and USB-C recipe & RAW tools (model/firmware dependent)."
+            note: String(localized: "Live BLE GPS geotagging, Wi-Fi photo transfer via BLE wake, BLE settings backup, and USB-C recipe & RAW tools (model/firmware dependent).")
         ),
         SupportedCameraSeries(
-            family: "GFX Series",
+            family: String(localized: "GFX Series"),
             models: [
                 "GFX100 II", "GFX100S II", "GFX100S",
                 "GFX100RF", "GFX50S II",
             ],
-            note: "Supports BLE geotagging and read-only camera inspection; Wi-Fi & USB-C tools follow Fujifilm's shared X/GFX protocols."
+            note: String(localized: "Supports BLE geotagging and read-only camera inspection; Wi-Fi & USB-C tools follow Fujifilm's shared X/GFX protocols.")
         ),
     ]
 
     static func displayName(forCameraNamed name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "FUJIFILM Camera" }
+        guard !trimmed.isEmpty else { return String(localized: "FUJIFILM Camera") }
         if trimmed.uppercased().hasPrefix("FUJIFILM") { return trimmed }
         return "FUJIFILM \(trimmed)"
     }

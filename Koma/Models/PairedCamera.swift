@@ -56,6 +56,8 @@ extension PairedCamera {
 
     /// Short connection descriptor for the UI, e.g. "Bluetooth · Secure".
     var connectionDescription: String {
-        "Bluetooth · \(fujifilmVariant == .basic ? "Basic" : "Secure")"
+        fujifilmVariant == .basic
+            ? String(localized: "Bluetooth · Basic")
+            : String(localized: "Bluetooth · Secure")
     }
 }

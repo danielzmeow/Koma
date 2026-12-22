@@ -28,6 +28,14 @@ struct GeoMapDetailView: View {
         case imagery = "Satellite"
 
         var id: String { rawValue }
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .standard: return "Map"
+            case .hybrid: return "Hybrid"
+            case .imagery: return "Satellite"
+            }
+        }
     }
 
     var body: some View {
@@ -66,7 +74,7 @@ struct GeoMapDetailView: View {
                 ToolbarItem(placement: .principal) {
                     Picker("Map Style", selection: $styleMode.animation(.easeInOut(duration: 0.2))) {
                         ForEach(MapStyleMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+                            Text(mode.title).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -98,7 +106,7 @@ struct GeoMapDetailView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Text(placeName ?? "WGS-84 Fix")
+                    Text(placeName ?? String(localized: "WGS-84 Fix"))
                         .font(.headline)
                         .foregroundStyle(.primary)
                         .lineLimit(2)
@@ -164,7 +172,7 @@ struct GeoMapDetailView: View {
         .shadow(color: .black.opacity(0.16), radius: 20, y: 8)
     }
 
-    private func detailStat(_ label: String, _ value: String, maxWidth: CGFloat? = .infinity) -> some View {
+    private func detailStat(_ label: LocalizedStringKey, _ value: String, maxWidth: CGFloat? = .infinity) -> some View {
         VStack(spacing: 2) {
             Text(label)
                 .font(.caption2.weight(.medium))
@@ -196,7 +204,7 @@ struct GeoMapDetailView: View {
     private func openInAppleMaps() {
         let placemark = MKPlacemark(coordinate: location.coordinate)
         let item = MKMapItem(placemark: placemark)
-        item.name = placeName ?? cameraName ?? "Koma Geotag"
+        item.name = placeName ?? cameraName ?? String(localized: "Koma Geotag")
         item.openInMaps(launchOptions: [
             MKLaunchOptionsMapCenterKey: NSValue(mkCoordinate: location.coordinate),
         ])

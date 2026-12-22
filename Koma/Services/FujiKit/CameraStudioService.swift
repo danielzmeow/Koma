@@ -174,9 +174,9 @@ final class CameraStudioService: ObservableObject {
                 recipes.insert(single, at: 0)
             }
             persistRecipes()
-            slotStatusMessage = "Imported recipes from \(url.lastPathComponent)"
+            slotStatusMessage = String(localized: "Imported recipes from \(url.lastPathComponent)")
         } catch {
-            slotError = "Import failed: \(error)"
+            slotError = String(localized: "Import failed: \(error.localizedDescription)")
         }
     }
 
@@ -185,8 +185,8 @@ final class CameraStudioService: ObservableObject {
         isWorkingOnSlots = true
         isUsingMockUSB = useMock
         slotStatusMessage = useMock
-            ? "Connecting to Mock X100VI…"
-            : "Connecting over USB-C (set camera to USB RAW CONV./BACKUP RESTORE)…"
+            ? String(localized: "Connecting to Mock X100VI…")
+            : String(localized: "Connecting over USB-C (set camera to USB RAW CONV./BACKUP RESTORE)…")
 
         Task { [weak self] in
             guard let self else { return }
@@ -216,11 +216,11 @@ final class CameraStudioService: ObservableObject {
                     self.cameraSlots = snapshots
                     let info = await realLink.fujiCamera.deviceInfo
                     self.findBackup(serial: info.serialNumber, firmware: info.deviceVersion)
-                    self.slotStatusMessage = "Connected · Read \(snapshots.count) slots"
+                    self.slotStatusMessage = String(localized: "Connected · Read \(snapshots.count) slots")
                 } else {
                     self.cameraSlots = Self.demoSnapshots(from: (link as? MockCameraLink)?.slots ?? [:])
                     self.findBackup(serial: "mock", firmware: "mock")
-                    self.slotStatusMessage = "Connected to Mock X100VI"
+                    self.slotStatusMessage = String(localized: "Connected to Mock X100VI")
                 }
                 self.log("USB recipe link ready (\(useMock ? "mock" : "hardware"))")
             } catch {
@@ -268,7 +268,7 @@ final class CameraStudioService: ObservableObject {
     func apply(_ request: SlotChange) {
         guard !isWorkingOnSlots, isUSBConnected else { return }
         guard let link = activeCameraLink else {
-            slotError = "Connect a camera over USB-C (or Mock mode) first."
+            slotError = String(localized: "Connect a camera over USB-C (or Mock mode) first.")
             return
         }
         isWorkingOnSlots = true
@@ -309,7 +309,7 @@ final class CameraStudioService: ObservableObject {
             if FileManager.default.fileExists(atPath: backupFile.path) { lastSlotBackupURL = backupFile }
             if let real = link as? CameraLink {
                 do { cameraSlots = try await real.fujiCamera.readAll() }
-                catch { cameraSlots = []; slotError = "Reconnect to reload camera slots." }
+                catch { cameraSlots = []; slotError = String(localized: "Reconnect to reload camera slots.") }
             } else if let mock = link as? MockCameraLink {
                 cameraSlots = Self.demoSnapshots(from: mock.slots)
             }
@@ -318,12 +318,12 @@ final class CameraStudioService: ObservableObject {
 
     func applyLiveLook(_ recipe: Recipe) {
         guard let link = activeCameraLink else {
-            slotError = "Connect a camera over USB-C first."
+            slotError = String(localized: "Connect a camera over USB-C first.")
             return
         }
         isWorkingOnSlots = true
         slotError = nil
-        slotStatusMessage = "Applying \"\(recipe.name)\" to live C0 shooting state…"
+        slotStatusMessage = String(localized: "Applying \"\(recipe.name)\" to live C0 shooting state…")
 
         Task { [weak self] in
             guard let self else { return }
@@ -334,7 +334,7 @@ final class CameraStudioService: ObservableObject {
                         self?.lastLiveSnapshot = snapshot
                     }
                 }
-                self.slotStatusMessage = "Live look applied (\(report.write.written.count)/\(report.write.attempted) props)."
+                self.slotStatusMessage = String(localized: "Live look applied (\(report.write.written.count)/\(report.write.attempted) props).")
                 self.log("Applied live look \(recipe.name): \(report.write.line)")
             } catch {
                 self.slotError = "\(error)"
@@ -347,7 +347,7 @@ final class CameraStudioService: ObservableObject {
         guard let link = activeCameraLink, let snapshot = lastLiveSnapshot else { return }
         isWorkingOnSlots = true
         slotError = nil
-        slotStatusMessage = "Restoring previous live C0 state…"
+        slotStatusMessage = String(localized: "Restoring previous live C0 state…")
 
         Task { [weak self] in
             guard let self else { return }
@@ -355,7 +355,7 @@ final class CameraStudioService: ObservableObject {
             do {
                 _ = try await link.restoreLive(snapshot)
                 self.lastLiveSnapshot = nil
-                self.slotStatusMessage = "Previous live shooting state restored."
+                self.slotStatusMessage = String(localized: "Previous live shooting state restored.")
                 self.log("Restored live look snapshot.")
             } catch {
                 self.slotError = "\(error)"
@@ -369,7 +369,7 @@ final class CameraStudioService: ObservableObject {
     func connectRawConverter() {
         isRawConvBusy = true
         rawConvError = nil
-        rawConvStatus = "Connecting to camera in USB RAW CONV. mode…"
+        rawConvStatus = String(localized: "Connecting to camera in USB RAW CONV. mode…")
 
         Task { [weak self] in
             guard let self else { return }
@@ -383,7 +383,7 @@ final class CameraStudioService: ObservableObject {
             do {
                 let info = try await converter.connect(timeout: .seconds(30))
                 self.rawConvCameraInfo = info
-                self.rawConvStatus = "Connected to \(info.model) (fw \(info.firmware))"
+                self.rawConvStatus = String(localized: "Connected to \(info.model) (fw \(info.firmware))")
                 self.log("RAW converter connected: \(info.model) \(info.firmware)")
             } catch {
                 self.rawConvError = "\(error)"
@@ -404,12 +404,12 @@ final class CameraStudioService: ObservableObject {
 
     func loadRAFForConversion(url: URL, securityScoped: Bool = true) {
         guard let conv = rawConverter else {
-            rawConvError = "Connect your camera in USB RAW CONV. mode first."
+            rawConvError = String(localized: "Connect your camera in USB RAW CONV. mode first.")
             return
         }
         isRawConvBusy = true
         rawConvError = nil
-        rawConvStatus = "Uploading \(url.lastPathComponent) to camera X-Processor…"
+        rawConvStatus = String(localized: "Uploading \(url.lastPathComponent) to camera X-Processor…")
 
         Task { [weak self] in
             guard let self else { return }
@@ -422,7 +422,7 @@ final class CameraStudioService: ObservableObject {
                 let res = try await conv.loadRaf(url: url)
                 self.loadedRAFResult = res
                 self.loadedRAFName = url.lastPathComponent
-                self.rawConvStatus = "Loaded \(url.lastPathComponent) (\(res.rafBytes / 1_048_576) MB · \(res.rafModel))"
+                self.rawConvStatus = String(localized: "Loaded \(url.lastPathComponent) (\(res.rafBytes / 1_048_576) MB · \(res.rafModel))")
                 self.log("Uploaded RAF \(url.lastPathComponent) for X-Processor rendering")
             } catch {
                 self.rawConvError = "\(error)"
@@ -438,12 +438,12 @@ final class CameraStudioService: ObservableObject {
         saveToPhotos: Bool
     ) {
         guard let conv = rawConverter, loadedRAFResult != nil else {
-            rawConvError = "Load a .RAF file first."
+            rawConvError = String(localized: "Load a .RAF file first.")
             return
         }
         isRawConvBusy = true
         rawConvError = nil
-        rawConvStatus = "Rendering \"\(recipe.name)\" on camera X-Processor…"
+        rawConvStatus = String(localized: "Rendering \"\(recipe.name)\" on camera X-Processor…")
 
         Task { [weak self] in
             guard let self else { return }
@@ -473,7 +473,8 @@ final class CameraStudioService: ObservableObject {
                     totalMs: result.totalMs
                 )
                 self.renderedOutputs.insert(output, at: 0)
-                self.rawConvStatus = String(format: "Rendered \"%@\" in %.2fs", recipe.name, result.totalMs / 1000)
+                let secs = String(format: "%.2f", result.totalMs / 1000)
+                self.rawConvStatus = String(localized: "Rendered \"\(recipe.name)\" in \(secs)s")
                 self.log("X-Processor rendered \(recipe.name) in \(Int(result.totalMs))ms")
 
                 if saveToPhotos {
@@ -498,7 +499,7 @@ final class CameraStudioService: ObservableObject {
         isBackingUpBLE = true
         bleBackupBytes = 0
         bleBackupError = nil
-        bleBackupStatus = "Requesting camera settings backup over Bluetooth…"
+        bleBackupStatus = String(localized: "Requesting camera settings backup over Bluetooth…")
 
         Task { [weak self] in
             guard let self else { return }
@@ -512,7 +513,7 @@ final class CameraStudioService: ObservableObject {
                     progress: { bytes in
                         Task { @MainActor [weak self] in
                             self?.bleBackupBytes = bytes
-                            self?.bleBackupStatus = "Downloading settings… \(bytes / 1024) KB"
+                            self?.bleBackupStatus = String(localized: "Downloading settings… \(bytes / 1024) KB")
                         }
                     }
                 )
@@ -524,12 +525,10 @@ final class CameraStudioService: ObservableObject {
 
                 self.inspectSettingsData(backup.data, fileName: fileName)
                 self.reloadSavedBackups()
-                self.bleBackupStatus = String(
-                    format: "Backed up %d KB in %.1fs (%@)",
-                    backup.data.count / 1024,
-                    backup.seconds,
-                    backup.checksumOK == true ? "checksum OK" : "saved"
-                )
+                let kb = backup.data.count / 1024
+                let secs = String(format: "%.1f", backup.seconds)
+                let check = backup.checksumOK == true ? String(localized: "checksum OK") : String(localized: "saved")
+                self.bleBackupStatus = String(localized: "Backed up \(kb) KB in \(secs)s (\(check))")
                 self.log("BLE settings backup saved to \(fileName) (\(backup.data.count) bytes)")
             } catch {
                 self.bleBackupError = "\(error)"
@@ -546,7 +545,7 @@ final class CameraStudioService: ObservableObject {
             let data = try Data(contentsOf: url)
             inspectSettingsData(data, fileName: url.lastPathComponent)
         } catch {
-            bleBackupError = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
+            bleBackupError = String(localized: "Could not open \(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 

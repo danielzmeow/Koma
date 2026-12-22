@@ -37,10 +37,10 @@ enum TransferRouteOption: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .wifi: return "BLE wake + PTP/IP (JPEG & Video)"
-        case .usb: return "USB-C Card Reader (RAW + JPEG)"
-        case .folder: return "SD Card Reader / Files Folder"
-        case .photos: return "Scan Fujifilm shots in Photos"
+        case .wifi: return String(localized: "BLE wake + PTP/IP (JPEG & Video)")
+        case .usb: return String(localized: "USB-C Card Reader (RAW + JPEG)")
+        case .folder: return String(localized: "SD Card Reader / Files Folder")
+        case .photos: return String(localized: "Scan Fujifilm shots in Photos")
         }
     }
 }
@@ -211,7 +211,7 @@ final class PhotoTransferService: ObservableObject {
                     }
                 } else {
                     self.wifiPhase = .wakingBLE
-                    self.statusMessage = "Waking camera Wi-Fi over Bluetooth…"
+                    self.statusMessage = String(localized: "Waking camera Wi-Fi over Bluetooth…")
                     self.log("Waking camera Wi-Fi over Koma BLE link…")
 
                     let wakeCreds = try await FujiWifiWake.run(gatt, function: FujiWifiWake.inCameraViewing) { msg in
@@ -225,7 +225,7 @@ final class PhotoTransferService: ObservableObject {
 
                 if let creds {
                     self.wifiPhase = .joiningWifi(creds.ssid)
-                    self.statusMessage = "Joining \(creds.ssid)…"
+                    self.statusMessage = String(localized: "Joining \(creds.ssid)…")
                     self.log("Joining camera Wi-Fi \(creds.description)…")
                     try await HotspotWifiJoiner.join(creds) { msg in
                         Task { @MainActor [weak self] in self?.log("Wi-Fi join: \(msg)") }
@@ -236,7 +236,7 @@ final class PhotoTransferService: ObservableObject {
                 try Task.checkCancellation()
 
                 self.wifiPhase = .connectingPTP
-                self.statusMessage = "Connecting to camera gallery…"
+                self.statusMessage = String(localized: "Connecting to camera gallery…")
                 let clientName = PairedCameraStore.identityName
                 var cfg = FujiWifiCamera.Config()
                 cfg.transport.clientName = clientName
@@ -270,7 +270,7 @@ final class PhotoTransferService: ObservableObject {
 
                 let gallery = try await camera.connect()
                 self.cameraPrompt = nil
-                self.statusMessage = "Listing photos…"
+                self.statusMessage = String(localized: "Listing photos…")
 
                 let hint = ListHint(since: nil, last: self.lastCountLimit)
                 let listed = try await camera.list(hint: hint)
@@ -293,12 +293,12 @@ final class PhotoTransferService: ObservableObject {
                 self.selectedItemIDs = []
                 let camName = gallery.cameraName ?? "FUJIFILM"
                 self.wifiPhase = .connected(cameraName: camName, count: filtered.count, battery: gallery.battery)
-                self.statusMessage = "\(filtered.count) items ready on \(camName)"
+                self.statusMessage = String(localized: "\(filtered.count) items ready on \(camName)")
                 self.log("Wi-Fi gallery connected: \(camName), \(filtered.count) items")
                 self.startWifiKeepAlive()
             } catch is CancellationError {
                 self.wifiPhase = .idle
-                self.statusMessage = "Cancelled"
+                self.statusMessage = String(localized: "Cancelled")
             } catch {
                 self.wifiPhase = .failed(error.localizedDescription)
                 self.lastError = "\(error)"
@@ -352,11 +352,11 @@ final class PhotoTransferService: ObservableObject {
                 self.selectedItemIDs = []
                 let name = source.cameraName ?? "FUJIFILM USB"
                 self.wifiPhase = .connected(cameraName: name, count: limited.count, battery: nil)
-                self.statusMessage = "\(limited.count) files ready on \(name)"
+                self.statusMessage = String(localized: "\(limited.count) files ready on \(name)")
                 self.log("USB-C card listed: \(name), \(limited.count) items")
             } catch is CancellationError {
                 self.wifiPhase = .idle
-                self.statusMessage = "Cancelled"
+                self.statusMessage = String(localized: "Cancelled")
             } catch {
                 self.wifiPhase = .failed("\(error)")
                 self.lastError = "\(error)"
@@ -486,7 +486,7 @@ final class PhotoTransferService: ObservableObject {
             for (idx, item) in items.enumerated() {
                 if Task.isCancelled { break }
                 self.currentFileLabel = "\(item.name) (\(idx + 1)/\(totalCount))"
-                self.statusMessage = "Downloading \(item.name) (\(idx + 1)/\(totalCount))…"
+                self.statusMessage = String(localized: "Downloading \(item.name) (\(idx + 1)/\(totalCount))…")
 
                 do {
                     let day = item.dayKey
@@ -554,7 +554,7 @@ final class PhotoTransferService: ObservableObject {
 
                     if source.route != .photos && self.autoSaveToPhotos && (item.kind == .jpeg || item.kind == .heif || item.kind == .movie) {
                         do { try await self.saveToPhotosLibrary(url: finalURL, kind: item.kind) }
-                        catch { self.lastError = "Saved in Koma only: \(error.localizedDescription)" }
+                        catch { self.lastError = String(localized: "Saved in Koma only: \(error.localizedDescription)") }
                     }
 
                     self.downloadProgress = Double(idx + 1) / Double(totalCount)
@@ -662,8 +662,8 @@ final class PhotoTransferService: ObservableObject {
             for await event in events {
                 switch event {
                 case .note(let message): statusMessage = message
-                case .listed(let total): statusMessage = "Found \(total) candidate files…"
-                case .planned(let plan): statusMessage = "Importing \(plan.toFetch) new…"
+                case .listed(let total): statusMessage = String(localized: "Found \(total) candidate files…")
+                case .planned(let plan): statusMessage = String(localized: "Importing \(plan.toFetch) new…")
                 case .downloading(let item, let idx, let count):
                     downloading = item.id
                     currentFileLabel = "\(item.name) (\(idx)/\(count))"
@@ -671,7 +671,7 @@ final class PhotoTransferService: ObservableObject {
                 case .saved(let item, let url, _, _):
                     if autoSaveToPhotos, source.route != .photos, [.jpeg, .heif, .movie].contains(item.kind) {
                         do { try await saveToPhotosLibrary(url: url, kind: item.kind) }
-                        catch { lastError = "Saved in Koma only: \(error.localizedDescription)" }
+                        catch { lastError = String(localized: "Saved in Koma only: \(error.localizedDescription)") }
                     }
                 case .failed(let item, let reason):
                     log("Failed \(item.name): \(reason)")

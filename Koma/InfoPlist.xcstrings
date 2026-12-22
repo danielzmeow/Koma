@@ -1,0 +1,102 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSBluetoothAlwaysUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma connects to your Fujifilm camera over Bluetooth for live GPS geotagging, Wi-Fi photo transfer wakeup, and settings backup."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma 通过蓝牙连接你的富士相机，用于实时 GPS 地理标记、唤醒 Wi-Fi 传图与备份相机设置。"
+          }
+        }
+      }
+    },
+    "NSLocalNetworkUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma connects to your camera's Wi-Fi network over the local network to browse and transfer photos and videos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma 需要通过本地网络连接相机 Wi-Fi，以浏览和传输照片与视频。"
+          }
+        }
+      }
+    },
+    "NSLocationAlwaysAndWhenInUseUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma uses your location to feed GPS coordinates to your camera, even in the background, so every photo is geotagged."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma 使用你的位置信息持续向相机写入 GPS 坐标（包括在后台运行时），以便每张照片都记录拍摄地点。"
+          }
+        }
+      }
+    },
+    "NSLocationWhenInUseUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma uses your location to feed GPS coordinates to your camera so your photos are geotagged."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma 使用你的位置信息向相机写入 GPS 坐标，以便为照片添加地理标记。"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryAddUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma saves transferred camera photos, videos, and in-camera RAW renders to your Photos library."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma 会将传输的相机照片、视频与机内 RAW 冲图结果保存到你的系统相册。"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma reads Fujifilm photos from your Photos library to inspect film simulations and archive originals."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma 读取系统相册中的富士照片，用于分析胶片模拟与归档原图。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.1"
+}

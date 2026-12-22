@@ -1187,8 +1187,8 @@ struct ImportedPhotoDetailSheet: View {
     }
 
     private func fujiMakerNoteCard(_ fuji: FujiMakerNote) -> some View {
-        let rows: [(String, String)] = {
-            var list: [(String, String)] = []
+        let rows: [(LocalizedStringKey, String)] = {
+            var list: [(LocalizedStringKey, String)] = []
             if let dr = fuji.dynamicRange { list.append(("Dynamic Range", "DR\(dr)")) }
             if let wb = fuji.whiteBalance {
                 let shift = fuji.wbShift.map { " (R\($0.red >= 0 ? "+\($0.red)" : "\($0.red)") B\($0.blue >= 0 ? "+\($0.blue)" : "\($0.blue)"))" } ?? ""

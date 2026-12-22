@@ -406,7 +406,7 @@ struct HomeView: View {
     }
 
     private func telemetryCell(
-        label: String,
+        label: LocalizedStringKey,
         value: String,
         dimmed: Bool,
         maxWidth: CGFloat? = .infinity
@@ -456,10 +456,10 @@ struct HomeView: View {
     }
 
     private static func shortAge(_ age: TimeInterval) -> String {
-        if age < 2 { return "Live" }
-        if age < 60 { return "\(Int(age))s ago" }
-        if age < 3600 { return "\(Int(age / 60))m ago" }
-        return "\(Int(age / 3600))h ago"
+        if age < 2 { return String(localized: "Live") }
+        if age < 60 { return String(localized: "\(Int(age))s ago") }
+        if age < 3600 { return String(localized: "\(Int(age / 60))m ago") }
+        return String(localized: "\(Int(age / 3600))h ago")
     }
 
     private func handleLocationTap() {

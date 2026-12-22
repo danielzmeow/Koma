@@ -257,7 +257,7 @@ struct PairingView: View {
     }
 
     private var pairingGuideCard: some View {
-        let steps = [
+        let steps: [LocalizedStringKey] = [
             "Open NETWORK/USB SETTING → Bluetooth/SMARTPHONE SETTING on your Fujifilm camera.",
             "Select PAIRING (or PAIRING REGISTRATION on older firmware) and confirm the iOS prompt.",
             "Turn on Geotagging & set RESIZE IMAGE FOR SMARTPHONE to OFF for full-resolution Wi-Fi transfers.",

@@ -60,7 +60,7 @@ enum FilmEmulsionStyle {
 struct KomaTelemetryWell: View {
     struct Cell: Identifiable {
         let id = UUID()
-        let label: String
+        let label: LocalizedStringKey
         let value: String
     }
 
