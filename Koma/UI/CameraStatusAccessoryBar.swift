@@ -338,7 +338,7 @@ struct CameraStatusAccessoryBar: View {
             }
             .buttonStyle(.plain)
         } else if selection == .transfer {
-            if bleReady {
+            if model.camera.canWakeWifi {
                 Button {
                     transfer.selectedRoute = .wifi
                     model.startWifiTransfer(skipBLEWake: false)

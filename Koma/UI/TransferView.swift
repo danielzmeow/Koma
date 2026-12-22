@@ -63,6 +63,10 @@ struct TransferView: View {
     }
 
     private var bleReady: Bool { camera.state == .ready }
+    private var canWakeWifi: Bool { camera.canWakeWifi }
+    private var canImportFromWifi: Bool {
+        !transfer.isImporting && !transfer.wifiPhase.isBusy && (transfer.isWifiConnected || canWakeWifi)
+    }
 
     private var cameraDisplayModel: String {
         if let reported = camera.reportedModel, !reported.isEmpty {
@@ -382,7 +386,7 @@ struct TransferView: View {
                 Button {
                     if transfer.wifiPhase.isConnected {
                         showingCameraGallery = true
-                    } else if bleReady {
+                    } else if canWakeWifi {
                         transfer.selectedRoute = .wifi
                         AppModel.shared.startWifiTransfer(skipBLEWake: false)
                     } else {
@@ -392,7 +396,7 @@ struct TransferView: View {
                     HStack(spacing: 12) {
                         CameraHardwareVisual(
                             style: CameraAssetCatalog.bodyStyle(forCameraNamed: connectedCameraTitle),
-                            isLive: bleReady || transfer.wifiPhase.isConnected,
+                            isLive: canWakeWifi || transfer.wifiPhase.isConnected,
                             scale: 0.23,
                             showShadow: false,
                             interactive: false,
@@ -509,7 +513,7 @@ struct TransferView: View {
     }
 
     private var cameraImportStatusColor: Color {
-        if transfer.wifiPhase.isConnected || bleReady { return Color.komaActive }
+        if transfer.wifiPhase.isConnected || canWakeWifi { return Color.komaActive }
         return .secondary
     }
 
@@ -518,7 +522,7 @@ struct TransferView: View {
         if transfer.wifiPhase.isBusy {
             return transfer.statusMessage ?? String(localized: "Connecting to Camera…")
         }
-        return bleReady ? String(localized: "Bluetooth ready") : String(localized: "Connect over Wi-Fi")
+        return canWakeWifi ? String(localized: "Bluetooth ready") : String(localized: "Connect over Wi-Fi")
     }
 
     // MARK: - Emulsion Filter Chips

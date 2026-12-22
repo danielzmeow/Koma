@@ -68,6 +68,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
     @Published private(set) var connectionError: String?
     @Published private(set) var geotagAvailable = false
     private(set) var registration: RegisteredCamera?
+    var canWakeWifi: Bool { state == .ready && registration != nil }
     var onPaired: (() -> Void)?
 
     private static let restoreIdentifier = "net.danielz.Koma.central"
