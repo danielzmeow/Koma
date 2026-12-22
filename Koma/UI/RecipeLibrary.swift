@@ -26,56 +26,99 @@ struct RecipeDocument: FileDocument {
     }
 }
 
-struct RecipeTools: View {
+/// Compact overflow menu (`⋯`) for secondary recipe actions so recipe cards stay uncluttered.
+struct RecipeActionMenu: View {
     @ObservedObject var studio: CameraStudioService
     let recipe: Recipe
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
     @State private var picking: PhotosPickerItem?
+    @State private var showingPhotoPicker = false
     @State private var category = ""
-    @State private var editing = false
+    @State private var editingCategory = false
     @State private var exporting = false
     @State private var error: String?
+
     private var note: RecipeNote { studio.notes[recipe] ?? RecipeNote() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let data = note.cover, let image = UIImage(data: data) {
-                Color.clear.frame(height: 122).overlay {
-                    Image(uiImage: image).resizable().scaledToFill()
-                }.clipShape(RoundedRectangle(cornerRadius: 12))
+        Menu {
+            Button(action: onEdit) {
+                Label("Edit Recipe", systemImage: "pencil")
             }
-            HStack(spacing: 18) {
+
+            Button {
+                var updated = note
+                updated.favorite.toggle()
+                studio.saveNote(updated, for: recipe)
+            } label: {
+                Label(
+                    note.favorite ? String(localized: "Remove Favorite") : String(localized: "Favorite"),
+                    systemImage: note.favorite ? "heart.slash" : "heart"
+                )
+            }
+
+            Button {
+                category = note.category
+                editingCategory = true
+            } label: {
+                Label(
+                    note.category.isEmpty ? String(localized: "Add Category") : String(localized: "Edit Category"),
+                    systemImage: "tag"
+                )
+            }
+
+            Button {
+                showingPhotoPicker = true
+            } label: {
+                Label(
+                    note.cover == nil ? String(localized: "Add Cover Photo") : String(localized: "Change Cover Photo"),
+                    systemImage: "photo"
+                )
+            }
+
+            if note.cover != nil {
                 Button {
                     var updated = note
-                    updated.favorite.toggle()
+                    updated.cover = nil
                     studio.saveNote(updated, for: recipe)
                 } label: {
-                    Image(systemName: note.favorite ? "heart.fill" : "heart")
-                        .foregroundStyle(note.favorite ? Color.red : .secondary)
-                }.accessibilityLabel("Favorite")
-                Button {
-                    category = note.category
-                    editing = true
-                } label: {
-                    Label(note.category.isEmpty ? String(localized: "Category") : note.category, systemImage: "tag")
-                        .lineLimit(1)
+                    Label("Remove Cover", systemImage: "photo.badge.minus")
                 }
-                Spacer()
-                PhotosPicker(selection: $picking, matching: .images) {
-                    Image(systemName: "photo.badge.plus")
-                }.accessibilityLabel("Choose cover")
-                if note.cover != nil {
-                    Button {
-                        var updated = note
-                        updated.cover = nil
-                        studio.saveNote(updated, for: recipe)
-                    } label: { Image(systemName: "photo.badge.minus") }.accessibilityLabel("Remove cover")
+            }
+
+            Divider()
+
+            Button {
+                withAnimation(.smooth(duration: 0.28)) {
+                    studio.duplicateRecipe(recipe)
                 }
-                Button { exporting = true } label: { Image(systemName: "square.and.arrow.up") }
-                    .accessibilityLabel("Export recipe")
-            }.font(.subheadline).foregroundStyle(.secondary).buttonStyle(.plain)
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            } label: {
+                Label("Duplicate", systemImage: "doc.on.doc")
+            }
+
+            Button {
+                exporting = true
+            } label: {
+                Label("Export JSON", systemImage: "square.and.arrow.up")
+            }
+
+            Divider()
+
+            Button(role: .destructive, action: onDelete) {
+                Label("Delete Recipe", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+                .background(Color.komaSubtleFill, in: Circle())
         }
-        .alert("Category", isPresented: $editing) {
+        .accessibilityLabel(String(localized: "Recipe Actions"))
+        .photosPicker(isPresented: $showingPhotoPicker, selection: $picking, matching: .images)
+        .alert("Category", isPresented: $editingCategory) {
             TextField("Category", text: $category)
             Button("Save") {
                 var updated = note
@@ -83,6 +126,14 @@ struct RecipeTools: View {
                 studio.saveNote(updated, for: recipe)
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .alert(
+            String(localized: "Recipe Error"),
+            isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
+        ) {
+            Button("OK", role: .cancel) { error = nil }
+        } message: {
+            if let error { Text(error) }
         }
         .task(id: picking) {
             guard let picking else { return }
@@ -99,10 +150,16 @@ struct RecipeTools: View {
                 studio.saveNote(updated, for: recipe)
                 error = nil
                 self.picking = nil
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
         }
-        .fileExporter(isPresented: $exporting, document: RecipeDocument([recipe]), contentType: .json,
-                      defaultFilename: recipe.name) { result in
+        .fileExporter(
+            isPresented: $exporting,
+            document: RecipeDocument([recipe]),
+            contentType: .json,
+            defaultFilename: recipe.name
+        ) { result in
             if case .failure(let failure) = result { error = failure.localizedDescription }
         }
     }
@@ -134,6 +191,27 @@ struct SlotReview: View {
                                     after: change.targets, sourceA: "Camera", sourceB: "Proposed")
         NavigationStack {
             List {
+                Section {
+                    Button {
+                        studio.apply(change)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if case .restore = change.operation {
+                                Label("Restore Backup", systemImage: "arrow.counterclockwise")
+                            } else {
+                                Label("Write to Camera", systemImage: "square.and.arrow.down")
+                            }
+                            Spacer()
+                        }
+                        .font(.headline)
+                    }
+                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots || diff.identical || diff.slots.isEmpty)
+                } footer: {
+                    Text("Current slots will be backed up before writing.")
+                }
+
                 if case .restore(let backup) = change.operation {
                     Section("Restore backup") {
                         Text(backup.model)
@@ -151,22 +229,28 @@ struct SlotReview: View {
                         }
                     }
                 }
-                Section {
+            }
+            .navigationTitle("Review Changes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
                     Button {
                         studio.apply(change)
                         dismiss()
                     } label: {
-                        if case .restore = change.operation { Text("Restore Backup") }
-                        else { Text("Write to Camera") }
+                        if case .restore = change.operation {
+                            Text("Restore")
+                        } else {
+                            Text("Write")
+                        }
                     }
+                    .fontWeight(.semibold)
                     .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots || diff.identical || diff.slots.isEmpty)
-                } footer: {
-                    Text("Current slots will be backed up before writing.")
                 }
             }
-            .navigationTitle("Review Changes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }
 }
