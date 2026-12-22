@@ -98,7 +98,7 @@ struct StudioView: View {
                                 Spacer()
                                 Text("\(model.transfer.frames.count)").monospacedDigit().foregroundStyle(.secondary)
                                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-                            }.komaCard(cornerRadius: 20, padding: 18)
+                            }.komaCard(cornerRadius: 20, padding: 18, bordered: false)
                         }.buttonStyle(.plain)
                         backupBentoCard
                     }
@@ -263,7 +263,7 @@ struct StudioView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .komaCard(cornerRadius: 22, padding: 14)
+        .komaCard(cornerRadius: 22, padding: 14, bordered: false)
     }
 
     private var rootConnectHeadline: String {
@@ -328,7 +328,7 @@ struct StudioView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .komaCard(cornerRadius: 24, padding: 16)
+            .komaCard(cornerRadius: 24, padding: 16, bordered: false)
         }
         .buttonStyle(BentoCardPressStyle())
     }
@@ -356,7 +356,6 @@ struct StudioView: View {
                         Circle()
                             .fill(Color.komaSubtleFill)
                             .frame(width: 38, height: 38)
-                            .overlay(Circle().strokeBorder(Color.komaHairline, lineWidth: 0.75))
                         Image(systemName: "cpu")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.primary)
@@ -384,7 +383,7 @@ struct StudioView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 166, alignment: .leading)
-            .komaCard(cornerRadius: 22, padding: 15)
+            .komaCard(cornerRadius: 22, padding: 15, bordered: false)
         }
         .buttonStyle(BentoCardPressStyle())
     }
@@ -438,7 +437,7 @@ struct StudioView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 166, alignment: .leading)
-            .komaCard(cornerRadius: 22, padding: 15)
+            .komaCard(cornerRadius: 22, padding: 15, bordered: false)
         }
         .buttonStyle(BentoCardPressStyle())
     }
@@ -455,10 +454,6 @@ struct StudioView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(Color.komaSubtleFill)
                             .frame(width: 42, height: 42)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(Color.komaHairline, lineWidth: 0.75)
-                            )
                         Image(systemName: "externaldrive")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.primary)
@@ -516,7 +511,7 @@ struct StudioView: View {
                 .buttonStyle(.plain)
             }
         }
-        .komaCard(cornerRadius: 24, padding: 15)
+        .komaCard(cornerRadius: 24, padding: 15, bordered: false)
     }
 
     private var backupSubtitle: String {
@@ -1114,6 +1109,7 @@ private struct RecipesWorkspaceView: View {
                         .font(.system(size: isCompact ? 15.5 : 17.5, weight: .bold, design: .serif))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .padding(.leading, isCompact ? 3 : 4)
 
                     if note.favorite {
                         Image(systemName: "heart.fill")
@@ -1160,6 +1156,7 @@ private struct RecipesWorkspaceView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
+                            .padding(.horizontal, 4)
                     }
                 }
 

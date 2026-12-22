@@ -71,11 +71,15 @@ extension Color {
 
 extension View {
     @ViewBuilder
-    func komaCard(cornerRadius: CGFloat = 16, padding: CGFloat = 18) -> some View {
+    func komaCard(cornerRadius: CGFloat = 16, padding: CGFloat = 18, bordered: Bool = true) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         self.padding(padding)
             .background(Color.komaSurface, in: shape)
-            .overlay(shape.strokeBorder(Color.komaHairline, lineWidth: 1))
+            .overlay {
+                if bordered {
+                    shape.strokeBorder(Color.komaHairline, lineWidth: 1)
+                }
+            }
             .shadow(color: Color.black.opacity(0.05), radius: 10, y: 4)
     }
 

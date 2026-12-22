@@ -111,10 +111,11 @@ struct RecipeActionMenu: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 26, height: 26)
-                .background(Color.komaSubtleFill, in: Circle())
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 34, height: 34)
+                .komaGlassCircle(interactive: true)
+                .contentShape(Circle())
         }
         .accessibilityLabel(String(localized: "Recipe Actions"))
         .photosPicker(isPresented: $showingPhotoPicker, selection: $picking, matching: .images)
