@@ -4,6 +4,16 @@
     "%@ · %lld" : {
       "shouldTranslate" : false
     },
+    "%lld selected" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选 %lld 项"
+          }
+        }
+      }
+    },
     ".dat via BLE" : {
       "localizations" : {
         "zh-Hans" : {
@@ -953,6 +963,16 @@
         }
       }
     },
+    "Camera Connection" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机连接"
+          }
+        }
+      }
+    },
     "Camera Finish" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1215,6 +1235,16 @@
         }
       }
     },
+    "Connect over Wi-Fi" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 Wi-Fi 连接"
+          }
+        }
+      }
+    },
     "Connect USB-C" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1287,6 +1317,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在连接相机图库…"
+          }
+        }
+      }
+    },
+    "Connecting to Camera…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在连接相机…"
           }
         }
       }
@@ -1404,6 +1444,16 @@
         }
       }
     },
+    "Delete from Koma?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 Koma 删除？"
+          }
+        }
+      }
+    },
     "Delete Recipe" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1474,6 +1524,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "断开连接"
+          }
+        }
+      }
+    },
+    "Disconnect Camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开相机连接"
+          }
+        }
+      }
+    },
+    "Disconnect Camera?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开相机连接？"
           }
         }
       }
@@ -2084,6 +2154,16 @@
         }
       }
     },
+    "Import" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入"
+          }
+        }
+      }
+    },
     "Import (%lld)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2112,6 +2192,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "导入照片"
+          }
+        }
+      }
+    },
+    "Import from Camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从相机导入"
           }
         }
       }
@@ -3381,6 +3471,16 @@
     "RAW + JPEG" : {
       "shouldTranslate" : false
     },
+    "RAW files stay in Koma." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RAW 文件保留在 Koma 中。"
+          }
+        }
+      }
+    },
     "RAW Lab" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3789,6 +3889,16 @@
         }
       }
     },
+    "Save %lld to Photos" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将 %lld 项存入相册"
+          }
+        }
+      }
+    },
     "Save to Photos" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3835,6 +3945,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅保存在 Koma 中：%@"
+          }
+        }
+      }
+    },
+    "Saved to Photos" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已存入相册"
           }
         }
       }
@@ -3947,6 +4067,16 @@
         }
       }
     },
+    "Select" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择"
+          }
+        }
+      }
+    },
     "Select All" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3963,6 +4093,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择「配对」（旧固件为「配对注册」），并在 iOS 弹窗中确认。"
+          }
+        }
+      }
+    },
+    "Select the photos you want to import." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择要导入的照片。"
           }
         }
       }
@@ -4297,6 +4437,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "前往传图页浏览照片"
+          }
+        }
+      }
+    },
+    "This removes the selected files from Koma." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这会从 Koma 删除所选文件。"
           }
         }
       }

@@ -89,6 +89,10 @@ struct ImportedPhoto: Identifiable, Hashable {
         hasher.combine(id)
     }
 
+    var canSaveToPhotos: Bool {
+        [.jpeg, .heif, .movie].contains(kind)
+    }
+
     var filmSimulationLabel: String? {
         switch look {
         case .filmSimulation(let sim): return sim.rawValue
@@ -751,25 +755,54 @@ final class PhotoTransferService: ObservableObject {
     }
 
     func saveToPhotosLibrary(url: URL, kind: ImportFileKind) async throws {
+        try await saveToPhotosLibrary(files: [(url, kind)])
+    }
+
+    func saveToPhotosLibrary(_ photos: [ImportedPhoto]) async throws {
+        try await saveToPhotosLibrary(files: photos.filter(\.canSaveToPhotos).map { ($0.url, $0.kind) })
+    }
+
+    private func saveToPhotosLibrary(files: [(url: URL, kind: ImportFileKind)]) async throws {
+        guard !files.isEmpty else { return }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             throw ImportError.notAuthorized("Allow Koma to save photos in Settings › Privacy › Photos.")
         }
         try await PHPhotoLibrary.shared().performChanges {
-            if kind == .movie {
-                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
-            } else {
-                PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
+            for file in files {
+                let asset = PHAssetCreationRequest.forAsset()
+                asset.addResource(with: file.kind == .movie ? .video : .photo, fileURL: file.url, options: nil)
             }
         }
     }
 
     func deleteImportedPhoto(_ photo: ImportedPhoto) {
-        try? FileManager.default.removeItem(at: photo.url)
-        if let thumb = photo.thumbnailURL {
-            try? FileManager.default.removeItem(at: thumb)
+        deleteImportedPhotos([photo])
+    }
+
+    func deleteImportedPhotos(_ photos: [ImportedPhoto]) {
+        let fileManager = FileManager.default
+        var removedIDs: Set<String> = []
+        for photo in photos {
+            do {
+                try fileManager.removeItem(at: photo.url)
+                removedIDs.insert(photo.id)
+                if let thumbnail = photo.thumbnailURL, thumbnail != photo.url {
+                    try? fileManager.removeItem(at: thumbnail)
+                }
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
-        reloadLibrary()
+
+        if photos.allSatisfy({ $0.route == "sample" }) {
+            importedDays = importedDays.compactMap { group in
+                let remaining = group.photos.filter { !removedIDs.contains($0.id) }
+                return remaining.isEmpty ? nil : ImportedDayGroup(day: group.day, photos: remaining)
+            }
+        } else {
+            reloadLibrary()
+        }
     }
 
     // MARK: - Helpers

@@ -25,7 +25,22 @@ struct TransferView: View {
     @State private var inspectedPhoto: ImportedPhoto?
     @State private var selectedFilmFilter: String? = nil
 
+    @State private var showingCameraGallery = false
+
     private var transfer: PhotoTransferService { model.transfer }
+
+    @State private var isSelectingPhotos = false
+    @State private var selectedPhotoIDs: Set<String> = []
+    @State private var photosToDelete: [ImportedPhoto] = []
+    @State private var confirmingPhotoDeletion = false
+    @State private var isSavingPhotos = false
+    @State private var showingSaveConfirmation = false
+    @State private var confirmingDisconnect = false
+
+    private var selectedFrames: [LocalFrame] {
+        transfer.frames.filter { selectedPhotoIDs.contains($0.id) }
+    }
+
     private var bleReady: Bool { model.camera.state == .ready }
 
     private var cameraDisplayModel: String {
@@ -39,16 +54,7 @@ struct TransferView: View {
     }
 
     private var availableFilmFilters: [String] {
-        var counts: [String: Int] = [:]
-        for frame in transfer.frames {
-            if let label = frame.film {
-                counts[label, default: 0] += 1
-            }
-        }
-        return counts.sorted { a, b in
-            if a.value != b.value { return a.value > b.value }
-            return a.key < b.key
-        }.map(\.key)
+        Set(transfer.frames.compactMap(\.film)).sorted()
     }
 
     private var filteredFrames: [LocalFrame] {
@@ -58,14 +64,12 @@ struct TransferView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
+            ZStack(alignment: .bottom) {
                 KomaBackground()
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
-                        if #unavailable(iOS 26.0) {
-                            cameraStrip
-                        }
+                        cameraImportEntry
 
                         optionsSummaryRow
                         if let result = transfer.resultText {
@@ -87,10 +91,6 @@ struct TransferView: View {
                             promptBanner(prompt)
                         }
 
-                        if transfer.wifiPhase.isConnected {
-                            remoteGallerySection
-                        }
-
                         if !transfer.frames.isEmpty {
                             emulsionFilterBar
                         }
@@ -100,59 +100,65 @@ struct TransferView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .padding(.bottom, 120)
-                    .animation(.smooth(duration: 0.3), value: transfer.frames.count)
-                    .animation(.smooth(duration: 0.3), value: transfer.wifiPhase.isConnected)
                 }
+
+                if isSelectingPhotos {
+                    localSelectionBar
+                        .padding(.bottom, 8)
+                }
+            }
+            .onChange(of: transfer.wifiPhase.isConnected) { _, connected in
+                showingCameraGallery = connected
+            }
+            .alert("Disconnect Camera?", isPresented: disconnectConfirmation(inGallery: false)) {
+                Button("Cancel", role: .cancel) {}
+                disconnectAction
+            }
+            .onChange(of: transfer.frames.map(\.id)) { _, ids in
+                selectedPhotoIDs.formIntersection(ids)
+                if ids.isEmpty { isSelectingPhotos = false }
             }
             .komaNavTitle("Transfer")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Menu {
+                    if isSelectingPhotos {
                         Button {
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                                transfer.selectedRoute = .usb
-                                transfer.connectUSB()
+                            isSelectingPhotos = false
+                            selectedPhotoIDs.removeAll()
+                        } label: {
+                            Label("Done", systemImage: "checkmark")
+                                .labelStyle(.iconOnly)
+                        }
+                        .disabled(isSavingPhotos)
+                    } else {
+                        if !transfer.frames.isEmpty {
+                            Button {
+                                isSelectingPhotos = true
+                            } label: {
+                                Label("Select", systemImage: "checkmark.circle")
+                                    .labelStyle(.iconOnly)
                             }
-                        } label: {
-                            Label("USB-C (RAW + JPEG)", systemImage: "cable.connector")
                         }
+
+                        Menu {
+                            importSourceMenuItems
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("Import Sources")
+                        .disabled(transfer.isImporting || transfer.wifiPhase.isBusy)
 
                         Button {
-                            transfer.selectedRoute = .folder
-                            showingFolderPicker = true
+                            showingOptionsSheet = true
                         } label: {
-                            Label("Folder / SD Card", systemImage: "folder")
+                            Image(systemName: "slider.horizontal.3")
                         }
-
-                        Button {
-                            transfer.selectedRoute = .photos
-                            let modelHint = model.camera.reportedModel ?? model.camera.pairedCamera?.name ?? "X100VI"
-                            transfer.importFromPhotosLibrary(cameraModel: modelHint)
-                        } label: {
-                            Label("Photos Library", systemImage: "photo.on.rectangle")
-                        }
-
-                        Divider()
-
-                        Button {
-                            showingManualWifiSheet = true
-                        } label: {
-                            Label("Manual Wi-Fi…", systemImage: "wifi")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
+                        .accessibilityLabel("Transfer Options")
                     }
-                    .accessibilityLabel(String(localized: "Import Sources"))
-
-                    Button {
-                        showingOptionsSheet = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                    .accessibilityLabel(String(localized: "Transfer Options"))
                 }
             }
         }
+        .onChange(of: transfer.wifiCredentials) { revealWifiPassword = false }
         .fileImporter(
             isPresented: $showingFolderPicker,
             allowedContentTypes: [.folder],
@@ -162,6 +168,9 @@ struct TransferView: View {
                 transfer.importFromFolder(folder)
             }
         }
+        .sheet(isPresented: $showingCameraGallery) {
+            onCameraGallerySheet
+        }
         .sheet(isPresented: $showingOptionsSheet) {
             transferOptionsSheet
         }
@@ -170,6 +179,20 @@ struct TransferView: View {
         }
         .sheet(item: $inspectedPhoto) { photo in
             ImportedPhotoDetailSheet(photo: photo)
+        }
+        .alert("Delete from Koma?", isPresented: $confirmingPhotoDeletion) {
+            Button("Cancel", role: .cancel) { photosToDelete = [] }
+            Button("Delete", role: .destructive) {
+                transfer.deleteImportedPhotos(photosToDelete)
+                photosToDelete = []
+                isSelectingPhotos = false
+                selectedPhotoIDs.removeAll()
+            }
+        } message: {
+            Text("This removes the selected files from Koma.")
+        }
+        .alert("Saved to Photos", isPresented: $showingSaveConfirmation) {
+            Button("OK", role: .cancel) {}
         }
         .alert(
             String(localized: "Transfer"),
@@ -233,220 +256,101 @@ struct TransferView: View {
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: - Compact Camera Pull Strip
+    // MARK: - Camera Import
 
-    private var cameraStrip: some View {
-        HStack(spacing: 12) {
-            stripLeadingIndicator
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(stripHeadline)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                if let stripSubtitle {
-                    Text(stripSubtitle)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+    private var cameraImportEntry: some View {
+        let disabled = isSelectingPhotos || transfer.wifiPhase.isBusy
+            || (transfer.isImporting && !transfer.wifiPhase.isConnected)
+        return HStack(spacing: 12) {
+            Button {
+                if transfer.wifiPhase.isConnected {
+                    showingCameraGallery = true
+                } else if bleReady {
+                    transfer.selectedRoute = .wifi
+                    model.startWifiTransfer(skipBLEWake: false)
+                } else {
+                    showingManualWifiSheet = true
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                HStack(spacing: 12) {
+                    CameraHardwareVisual(
+                        style: CameraAssetCatalog.bodyStyle(forCameraNamed: connectedCameraTitle),
+                        isLive: bleReady || transfer.wifiPhase.isConnected,
+                        scale: 0.4,
+                        showShadow: false,
+                        interactive: false,
+                        searching: transfer.wifiPhase.isBusy
+                    )
+                    .frame(width: 72, height: 50)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
 
-            stripTrailingAction
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(alignment: .bottom) {
-            if transfer.isImporting {
-                GeometryReader { geo in
-                    Rectangle()
-                        .fill(Color.komaActive)
-                        .frame(width: max(12, geo.size.width * transfer.downloadProgress), height: 2.5)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Import from Camera")
+                            .font(.headline)
+                        Text(cameraImportStatus)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    Spacer(minLength: 8)
+                    if !transfer.wifiPhase.isBusy {
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .allowsHitTesting(false)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(disabled ? 0.48 : 1)
+            .disabled(disabled)
+
+            if transfer.wifiPhase.isBusy {
+                Button("Cancel") { transfer.cancelActiveOperation() }
+                    .font(.subheadline.weight(.semibold))
+            } else if transfer.wifiPhase.isConnected {
+                Menu {
+                    disconnectMenuItem
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Camera Connection")
+                .disabled(isSelectingPhotos)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.komaHairline, lineWidth: 1)
+        .komaCard(cornerRadius: 18, padding: 14)
+    }
+
+    private var cameraImportStatus: String {
+        if transfer.wifiPhase.isConnected { return connectedCameraTitle }
+        if transfer.wifiPhase.isBusy {
+            return transfer.statusMessage ?? String(localized: "Connecting to Camera…")
+        }
+        return bleReady ? cameraDisplayModel : String(localized: "Connect over Wi-Fi")
+    }
+
+    private var disconnectMenuItem: some View {
+        Button("Disconnect Camera", systemImage: "wifi.slash", role: .destructive) {
+            confirmingDisconnect = true
+        }
+        .disabled(transfer.isImporting)
+    }
+
+    private func disconnectConfirmation(inGallery: Bool) -> Binding<Bool> {
+        Binding(
+            get: { confirmingDisconnect && showingCameraGallery == inGallery },
+            set: { confirmingDisconnect = $0 }
         )
     }
 
-    @ViewBuilder
-    private var stripLeadingIndicator: some View {
-        ZStack {
-            if transfer.isImporting {
-                ProgressView()
-                    .controlSize(.mini)
-            } else {
-                switch transfer.wifiPhase {
-                case .connectingUSB:
-                    Image(systemName: "cable.connector")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.komaWaiting)
-                        .symbolEffect(.pulse, isActive: true)
-                case .wakingBLE, .joiningWifi, .connectingPTP:
-                    Image(systemName: "wifi")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.komaWaiting)
-                        .symbolEffect(.pulse, isActive: true)
-                default:
-                    Circle()
-                        .fill(stripDotColor)
-                        .frame(width: 8, height: 8)
-                }
-            }
-        }
-        .frame(width: 18, height: 18)
-    }
-
-    private var stripSubtitle: String? {
-        if transfer.isImporting {
-            return transfer.currentFileLabel ?? transfer.statusMessage ?? String(localized: "Importing…")
-        }
-        switch transfer.wifiPhase {
-        case .connectingUSB:
-            return String(localized: "USB CARD READER mode")
-        case .wakingBLE:
-            return String(localized: "BLE handshake")
-        case .joiningWifi:
-            return String(localized: "Camera hotspot")
-        case .connectingPTP:
-            return String(localized: "PTP/IP session")
-        default:
-            if let status = transfer.statusMessage, !status.isEmpty {
-                return status
-            }
-            return nil
-        }
-    }
-
-    private var stripDotColor: Color {
-        if transfer.wifiPhase.isConnected || bleReady { return Color.komaActive }
-        if transfer.wifiPhase.isBusy || transfer.isImporting { return Color.komaWaiting }
-        return Color.secondary.opacity(0.45)
-    }
-
-    private var stripHeadline: String {
-        if transfer.isImporting {
-            return String(localized: "Importing…")
-        }
-        switch transfer.wifiPhase {
-        case .connected(let camName, let count, let battery):
-            let clean = CameraAssetCatalog.modelTitle(forCameraNamed: camName)
-            if let battery {
-                let pct = (Double(battery) / 100.0).formatted(.percent.precision(.fractionLength(0)))
-                return "\(clean) · \(count) · \(pct)"
-            }
-            return String(localized: "\(clean) · \(count) items")
-        case .wakingBLE:
-            return String(localized: "\(cameraDisplayModel) · Waking Wi-Fi…")
-        case .joiningWifi(let ssid):
-            return String(localized: "Joining \(ssid)…")
-        case .connectingPTP:
-            return String(localized: "Opening Gallery…")
-        case .connectingUSB:
-            return String(localized: "Waiting for USB-C…")
-        case .failed:
-            return String(localized: "\(cameraDisplayModel) · Retry")
-        case .idle:
-            return bleReady
-                ? String(localized: "\(cameraDisplayModel) · Wi-Fi Ready")
-                : String(localized: "\(cameraDisplayModel) · Offline")
-        }
-    }
-
-    @ViewBuilder
-    private var stripTrailingAction: some View {
-        if transfer.isImporting {
-            Button {
-                transfer.cancelActiveOperation()
-            } label: {
-                Text("Stop")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.komaAlert)
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(Color.komaAlert.opacity(0.12), in: Capsule())
-            }
-            .buttonStyle(.plain)
-        } else if transfer.wifiPhase.isConnected {
-            Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    transfer.disconnectCamera()
-                }
-            } label: {
-                Text("End")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color.komaAlert)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .background(Color.komaAlert.opacity(0.12), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.komaAlert.opacity(0.28), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .transition(.scale(scale: 0.92).combined(with: .opacity))
-        } else if transfer.wifiPhase.isBusy {
-            Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    transfer.disconnectCamera()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
-                    Text("Stop")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background(Color.komaSubtleFill, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .transition(.scale(scale: 0.92).combined(with: .opacity))
-        } else if bleReady {
-            Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    transfer.selectedRoute = .wifi
-                    model.startWifiTransfer(skipBLEWake: false)
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 11.5, weight: .bold))
-                    Text("Pull")
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
-                .foregroundStyle(Color.komaPrimaryButtonFg)
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .background(Color.komaPrimaryButtonBg, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .transition(.scale(scale: 0.92).combined(with: .opacity))
-        } else {
-            Button {
-                showingManualWifiSheet = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "wifi")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text("Join")
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .background(Color.komaSubtleFill, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.komaHairline, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .transition(.scale(scale: 0.92).combined(with: .opacity))
+    private var disconnectAction: some View {
+        Button("Disconnect Camera", role: .destructive) {
+            transfer.disconnectCamera()
         }
     }
 
@@ -454,19 +358,15 @@ struct TransferView: View {
 
     private var emulsionFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            KomaGlassContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    filterChip(title: String(localized: "All \(transfer.frames.count)"), dotColor: nil, isSelected: selectedFilmFilter == nil) {
-                        withAnimation(.snappy(duration: 0.22)) { selectedFilmFilter = nil }
-                    }
+            HStack(spacing: 8) {
+                filterChip(title: String(localized: "All \(transfer.frames.count)"), dotColor: nil, isSelected: selectedFilmFilter == nil) {
+                    selectedFilmFilter = nil
+                }
 
-                    ForEach(availableFilmFilters, id: \.self) { sim in
-                        let sw = FilmEmulsionStyle.swatch(forLabel: sim)
-                        filterChip(title: sim, dotColor: sw.color, isSelected: selectedFilmFilter == sim) {
-                            withAnimation(.snappy(duration: 0.22)) {
-                                selectedFilmFilter = (selectedFilmFilter == sim) ? nil : sim
-                            }
-                        }
+                ForEach(availableFilmFilters, id: \.self) { sim in
+                    let swatch = FilmEmulsionStyle.swatch(forLabel: sim)
+                    filterChip(title: sim, dotColor: swatch.color, isSelected: selectedFilmFilter == sim) {
+                        selectedFilmFilter = selectedFilmFilter == sim ? nil : sim
                     }
                 }
             }
@@ -483,15 +383,17 @@ struct TransferView: View {
                         .frame(width: 6, height: 6)
                 }
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
             }
             .foregroundStyle(isSelected ? Color.komaPrimaryButtonFg : Color.primary)
             .padding(.horizontal, 13)
-            .padding(.vertical, 8)
-            .modifier(FilterChipSurfaceModifier(isSelected: isSelected))
+            .frame(minHeight: 44)
+            .background(isSelected ? Color.komaPrimaryButtonBg : Color.komaSurface, in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.komaHairline) }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - 2-Column Leica Gallery Grid
@@ -519,16 +421,141 @@ struct TransferView: View {
                 ]
                 LazyVGrid(columns: columns, spacing: 14) {
                     ForEach(filteredFrames) { frame in
-                        GalleryFrameCard(photo: frame.primary)
-                            .onTapGesture { inspectedPhoto = frame.primary }
-                            .overlay(alignment: .topLeading) {
-                                if let raw = frame.raw {
-                                    Button(frame.primary.kind == .heif ? "RAW + HEIF" : "RAW + JPEG") { inspectedPhoto = raw }
-                                        .font(.caption2.bold()).buttonStyle(.borderedProminent).padding(6)
-                                }
-                            }
+                        localFrameCard(frame)
                     }
                 }
+            }
+        }
+    }
+
+    private func localFrameCard(_ frame: LocalFrame) -> some View {
+        let selected = selectedPhotoIDs.contains(frame.id)
+        return Button {
+            if isSelectingPhotos {
+                if selected {
+                    selectedPhotoIDs.remove(frame.id)
+                } else {
+                    selectedPhotoIDs.insert(frame.id)
+                }
+            } else {
+                inspectedPhoto = frame.primary
+            }
+        } label: {
+            GalleryFrameCard(photo: frame.primary)
+                .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if isSelectingPhotos {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(4)
+                            .background(.black.opacity(0.65), in: Circle())
+                            .padding(6)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(frame.primary.fileName)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu {
+            if !isSelectingPhotos {
+                Button("Select", systemImage: "checkmark.circle") {
+                    isSelectingPhotos = true
+                    selectedPhotoIDs = [frame.id]
+                }
+                if frame.primary.canSaveToPhotos {
+                    Button("Save to Photos", systemImage: "square.and.arrow.down") {
+                        savePhotos([frame.primary])
+                    }
+                }
+                Button("Delete from Koma", systemImage: "trash", role: .destructive) {
+                    confirmDeletion(of: [frame])
+                }
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if !isSelectingPhotos, let raw = frame.raw {
+                Button(frame.primary.kind == .heif ? "RAW + HEIF" : "RAW + JPEG") { inspectedPhoto = raw }
+                    .font(.caption2.bold())
+                    .buttonStyle(.borderedProminent)
+                    .padding(6)
+            }
+        }
+        .disabled(isSavingPhotos)
+    }
+
+    private var localSelectionBar: some View {
+        let exportable = selectedFrames.map(\.primary).filter(\.canSaveToPhotos)
+        let saveDisabled = exportable.isEmpty || isSavingPhotos
+        let deleteDisabled = selectedFrames.isEmpty || isSavingPhotos
+
+        return VStack(spacing: 8) {
+            if !selectedFrames.isEmpty && exportable.isEmpty {
+                Text("RAW files stay in Koma.")
+                    .font(.caption)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    savePhotos(exportable)
+                } label: {
+                    Label(
+                        exportable.isEmpty
+                            ? String(localized: "Save to Photos")
+                            : String(localized: "Save \(exportable.count) to Photos"),
+                        systemImage: "square.and.arrow.down"
+                    )
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .foregroundStyle(saveDisabled ? Color.secondary : Color.komaPrimaryButtonFg)
+                    .background(saveDisabled ? Color.komaSubtleFill : Color.komaPrimaryButtonBg, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(saveDisabled)
+                .accessibilityValue(Text("\(selectedFrames.count) selected"))
+
+                Button(role: .destructive) {
+                    confirmDeletion(of: selectedFrames)
+                } label: {
+                    Label("Delete from Koma", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .font(.headline)
+                        .frame(width: 52, height: 52)
+                        .foregroundStyle(deleteDisabled ? Color.secondary : Color.komaAlert)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(deleteDisabled)
+            }
+            .padding(5)
+            .background(.regularMaterial, in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.komaHairline) }
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private func confirmDeletion(of frames: [LocalFrame]) {
+        photosToDelete = frames.flatMap { [$0.primary] + [$0.raw].compactMap { $0 } }
+        confirmingPhotoDeletion = true
+    }
+
+    private func savePhotos(_ photos: [ImportedPhoto]) {
+        guard !photos.isEmpty, !isSavingPhotos else { return }
+        isSavingPhotos = true
+        Task {
+            defer { isSavingPhotos = false }
+            do {
+                try await transfer.saveToPhotosLibrary(photos)
+                isSelectingPhotos = false
+                selectedPhotoIDs.removeAll()
+                showingSaveConfirmation = true
+            } catch {
+                transfer.lastError = (error as? ImportError)?.description ?? error.localizedDescription
             }
         }
     }
@@ -546,143 +573,232 @@ struct TransferView: View {
                 .foregroundStyle(.primary)
 
             Menu {
-                Button {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                        transfer.selectedRoute = .usb
-                        transfer.connectUSB()
-                    }
-                } label: {
-                    Label("USB-C (RAW + JPEG)", systemImage: "cable.connector")
-                }
-
-                Button {
-                    transfer.selectedRoute = .folder
-                    showingFolderPicker = true
-                } label: {
-                    Label("Folder / SD Card", systemImage: "folder")
-                }
-
-                Button {
-                    transfer.selectedRoute = .photos
-                    let modelHint = model.camera.reportedModel ?? model.camera.pairedCamera?.name ?? "X100VI"
-                    transfer.importFromPhotosLibrary(cameraModel: modelHint)
-                } label: {
-                    Label("Photos Library", systemImage: "photo.on.rectangle")
-                }
-
-                Divider()
-
-                Button {
-                    showingManualWifiSheet = true
-                } label: {
-                    Label("Manual Wi-Fi…", systemImage: "wifi")
-                }
+                importSourceMenuItems
             } label: {
-                Label("Import Frames", systemImage: "plus")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.komaPrimaryButtonFg)
-                    .padding(.horizontal, 22)
-                    .frame(height: 44)
-                    .background(Color.komaPrimaryButtonBg, in: Capsule())
+                Label("Import Sources", systemImage: "plus")
             }
-            .padding(.top, 2)
+            .buttonStyle(.bordered)
+            .disabled(transfer.isImporting || transfer.wifiPhase.isBusy)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 34)
         .komaCard(cornerRadius: 24, padding: 20)
     }
 
-    // MARK: - Live Remote Camera Grid (Active Session)
+    @ViewBuilder
+    private var importSourceMenuItems: some View {
+        Button {
+            transfer.selectedRoute = .usb
+            transfer.connectUSB()
+        } label: {
+            Label("USB-C (RAW + JPEG)", systemImage: "cable.connector")
+        }
 
-    private var remoteGallerySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("ON CAMERA")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .tracking(1.2)
-                    .foregroundStyle(.secondary)
-                Text("\(transfer.remoteFrames.count)")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.komaActive)
-                Spacer()
-                Button(transfer.selectedItemIDs.count == transfer.remoteItems.count ? String(localized: "Clear") : String(localized: "Select All")) {
-                    if transfer.selectedItemIDs.count == transfer.remoteItems.count {
-                        transfer.clearSelection()
-                    } else {
-                        transfer.selectAllRemote()
+        Button {
+            transfer.selectedRoute = .folder
+            showingFolderPicker = true
+        } label: {
+            Label("Folder / SD Card", systemImage: "folder")
+        }
+
+        Button {
+            transfer.selectedRoute = .photos
+            let modelHint = model.camera.reportedModel ?? model.camera.pairedCamera?.name ?? "X100VI"
+            transfer.importFromPhotosLibrary(cameraModel: modelHint)
+        } label: {
+            Label("Photos Library", systemImage: "photo.on.rectangle")
+        }
+
+        Divider()
+
+        Button {
+            showingManualWifiSheet = true
+        } label: {
+            Label("Manual Wi-Fi…", systemImage: "wifi")
+        }
+    }
+
+    // MARK: - Camera Gallery
+
+    private var connectedCameraTitle: String {
+        if case .connected(let name, _, _) = transfer.wifiPhase {
+            return CameraAssetCatalog.modelTitle(forCameraNamed: name)
+        }
+        return cameraDisplayModel
+    }
+
+    private var onCameraGallerySheet: some View {
+        NavigationStack {
+            ZStack(alignment: .bottom) {
+                KomaBackground()
+
+                if transfer.remoteFrames.isEmpty {
+                    ContentUnavailableView("No Transferable Photos", systemImage: "photo.on.rectangle.angled")
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Select the photos you want to import.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            cameraPhotoGrid
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
+                        .padding(.bottom, 96)
                     }
                 }
-                .font(.caption.weight(.semibold))
-                .disabled(transfer.isImporting || transfer.remoteItems.isEmpty)
+
+                cameraImportBar
+                    .padding(.bottom, 10)
+            }
+            .navigationTitle(connectedCameraTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showingCameraGallery = false }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let allSelected = !transfer.remoteItems.isEmpty && transfer.selectedItemIDs.count == transfer.remoteItems.count
+                    Button {
+                        if allSelected {
+                            transfer.clearSelection()
+                        } else {
+                            transfer.selectAllRemote()
+                        }
+                    } label: {
+                        Label(
+                            allSelected ? String(localized: "Clear") : String(localized: "Select All"),
+                            systemImage: allSelected ? "checkmark.circle.fill" : "checkmark.circle"
+                        )
+                        .labelStyle(.iconOnly)
+                    }
+                    .disabled(transfer.isImporting || transfer.remoteItems.isEmpty)
+
+                    Menu {
+                        disconnectMenuItem
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Camera Connection")
+                }
+            }
+            .alert("Disconnect Camera?", isPresented: disconnectConfirmation(inGallery: true)) {
+                Button("Cancel", role: .cancel) {}
+                disconnectAction
+            }
+            .alert("Transfer", isPresented: transferErrorPresented) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(transfer.lastError ?? "")
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var cameraPhotoGrid: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+        return LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(transfer.remoteFrames) { frame in
+                let item = frame.primary
+                let selected = transfer.selectedItemIDs.contains(item.id)
+                Button {
+                    transfer.toggleSelection(item)
+                    if let raw = frame.raw, transfer.selectedItemIDs.contains(raw.id) == selected {
+                        transfer.toggleSelection(raw)
+                    }
+                } label: {
+                    RemoteThumbCell(
+                        item: item,
+                        thumbData: transfer.thumbnails[item.id],
+                        isSelected: selected
+                    )
+                    .overlay(alignment: .bottomLeading) {
+                        if frame.raw != nil {
+                            Text(item.kind == .heif ? "RAW + HEIF" : "RAW + JPEG")
+                                .font(.caption2.bold())
+                                .padding(4)
+                                .background(.thinMaterial, in: Capsule())
+                                .padding(4)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.name)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .onAppear { transfer.loadThumbnailIfNeeded(for: item) }
+                .disabled(transfer.isImporting)
+            }
+        }
+    }
+
+    private var cameraImportBar: some View {
+        let count = transfer.remoteFrames.count { transfer.selectedItemIDs.contains($0.id) }
+        let importDisabled = count == 0 || transfer.isImporting
+        let importNewDisabled = transfer.isImporting || transfer.remoteItems.isEmpty
+
+        return VStack(spacing: 8) {
+            CameraImportProgress(transfer: transfer)
+
+            if !transfer.isImporting, let result = transfer.resultText {
+                HStack(spacing: 10) {
+                    Text(result)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let retry = transfer.retryFailed {
+                        Button("Retry Failed", action: retry)
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 Button {
                     transfer.downloadSelected()
                 } label: {
-                    Label("Import (\(transfer.selectedItemIDs.count))", systemImage: "arrow.down.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .foregroundStyle(Color.komaPrimaryButtonFg)
-                        .opacity(transfer.selectedItemIDs.isEmpty || transfer.isImporting ? 0.45 : 1)
+                    Label(
+                        count == 0 ? String(localized: "Import") : String(localized: "Import (\(count))"),
+                        systemImage: "arrow.down.circle"
+                    )
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .foregroundStyle(importDisabled ? Color.secondary : Color.komaPrimaryButtonFg)
+                    .background(importDisabled ? Color.komaSubtleFill : Color.komaPrimaryButtonBg, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(transfer.selectedItemIDs.isEmpty || transfer.isImporting)
+                .disabled(importDisabled)
 
                 Button {
                     transfer.importNew(todayOnly: false)
                 } label: {
                     Text("Import New")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 16)
-                        .frame(height: 44)
-                        .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.komaHairline, lineWidth: 1)
-                        )
+                        .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .foregroundStyle(importNewDisabled ? Color.secondary : Color.primary)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(transfer.isImporting)
+                .disabled(importNewDisabled)
             }
-
-            Button {
-                transfer.importNew(todayOnly: true)
-            } label: {
-                Label("Today’s Shots", systemImage: "calendar")
-            }
-            .disabled(transfer.isImporting)
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
-            LazyVGrid(columns: columns, spacing: 6) {
-                ForEach(transfer.remoteFrames) { frame in
-                    let item = frame.primary
-                    RemoteThumbCell(
-                        item: item,
-                        thumbData: transfer.thumbnails[item.id],
-                        isSelected: transfer.selectedItemIDs.contains(item.id)
-                    )
-                    .onAppear { transfer.loadThumbnailIfNeeded(for: item) }
-                    .allowsHitTesting(!transfer.isImporting)
-                    .overlay(alignment: .bottomLeading) {
-                        if frame.raw != nil {
-                            Text(item.kind == .heif ? "RAW + HEIF" : "RAW + JPEG").font(.caption2.bold()).padding(4)
-                                .background(.thinMaterial, in: Capsule()).padding(4)
-                        }
-                    }
-                    .onTapGesture {
-                        let selected = transfer.selectedItemIDs.contains(item.id)
-                        transfer.toggleSelection(item)
-                        if let raw = frame.raw, transfer.selectedItemIDs.contains(raw.id) == selected {
-                            transfer.toggleSelection(raw)
-                        }
-                    }
-                }
-            }
+            .padding(5)
+            .background(.regularMaterial, in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.komaHairline) }
         }
-        .komaCard(cornerRadius: 22, padding: 14)
+        .padding(.horizontal, 20)
+    }
+
+    private var transferErrorPresented: Binding<Bool> {
+        Binding(
+            get: { transfer.lastError != nil },
+            set: { if !$0 { transfer.lastError = nil } }
+        )
     }
 
     // MARK: - Contextual Banners
@@ -752,32 +868,6 @@ struct TransferView: View {
         }
         .padding(14)
         .komaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), tint: Color.komaAlert)
-    }
-
-    private var progressBanner: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if transfer.isImporting {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Circle().fill(Color.komaActive).frame(width: 6.5, height: 6.5)
-                }
-                Text(transfer.currentFileLabel ?? transfer.statusMessage ?? "")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .lineLimit(2)
-                Spacer()
-                if transfer.isImporting {
-                    Button("Cancel") { transfer.cancelActiveOperation() }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.komaAlert)
-                }
-            }
-            if transfer.isImporting {
-                ProgressView(value: transfer.downloadProgress)
-                    .tint(Color.komaActive)
-            }
-        }
-        .komaCard(cornerRadius: 16, padding: 14)
     }
 
     // MARK: - Transfer Options Sheet (Clean native menu rows, zero nested capsules)
@@ -878,6 +968,53 @@ struct TransferView: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+private struct CameraImportProgress: View {
+    @ObservedObject var transfer: PhotoTransferService
+    @State private var visibleSince: ContinuousClock.Instant?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if visibleSince != nil {
+                HStack {
+                    Text(transfer.currentFileLabel ?? String(localized: "Importing…"))
+                        .font(.footnote.monospacedDigit())
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Stop") { transfer.cancelActiveOperation() }
+                        .font(.footnote.weight(.semibold))
+                        .disabled(!transfer.isImporting)
+                }
+                .opacity(transfer.isImporting ? 1 : 0)
+                .accessibilityHidden(!transfer.isImporting)
+
+                ProgressView(value: transfer.downloadProgress)
+                    .tint(Color.komaActive)
+            }
+        }
+        .padding(visibleSince == nil ? 0 : 12)
+        .background {
+            if visibleSince != nil {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(.regularMaterial)
+            }
+        }
+        .task(id: transfer.isImporting) {
+            if transfer.isImporting {
+                guard visibleSince == nil else { return }
+                // Let quick imports finish before showing any progress UI.
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, transfer.isImporting else { return }
+                visibleSince = .now
+            } else if let visibleSince {
+                // Keep the bar readable when an import finishes just after it appears.
+                try? await ContinuousClock().sleep(until: visibleSince.advanced(by: .milliseconds(500)))
+                guard !Task.isCancelled, !transfer.isImporting else { return }
+                self.visibleSince = nil
+            }
+        }
     }
 }
 
@@ -1228,19 +1365,5 @@ struct ImportedPhotoDetailSheet: View {
             }
         }
         .komaCard(cornerRadius: 20, padding: 14)
-    }
-}
-
-private struct FilterChipSurfaceModifier: ViewModifier {
-    let isSelected: Bool
-
-    func body(content: Content) -> some View {
-        if isSelected {
-            content
-                .background(Color.komaPrimaryButtonBg, in: Capsule())
-        } else {
-            content
-                .komaGlassCapsule(interactive: true)
-        }
     }
 }
