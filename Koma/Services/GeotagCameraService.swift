@@ -723,6 +723,24 @@ private extension GeotagCameraService {
     }
 }
 
+extension GeotagCameraService {
+    func applyDemoState(
+        state: CameraConnectionState,
+        pairedCamera: PairedCamera?,
+        lastSyncDate: Date?,
+        lastSentCoordinate: CLLocationCoordinate2D?,
+        syncCount: Int,
+        isActive: Bool
+    ) {
+        self.state = state
+        self.pairedCamera = pairedCamera
+        self.lastSyncDate = lastSyncDate
+        self.lastSentCoordinate = lastSentCoordinate
+        self.syncCount = syncCount
+        self.isActive = isActive
+    }
+}
+
 #if DEBUG
 extension GeotagCameraService {
     static let debugMockDiscoveredCameras: [DiscoveredCamera] = [
@@ -751,27 +769,5 @@ extension GeotagCameraService {
             rssi: -73
         ),
     ]
-
-    func applyDebugState(
-        state: CameraConnectionState,
-        pairedCamera: PairedCamera?,
-        lastSyncDate: Date?,
-        lastSentCoordinate: CLLocationCoordinate2D?,
-        syncCount: Int,
-        isActive: Bool
-    ) {
-        self.state = state
-        self.pairedCamera = pairedCamera
-        self.lastSyncDate = lastSyncDate
-        self.lastSentCoordinate = lastSentCoordinate
-        self.syncCount = syncCount
-        self.isActive = isActive
-    }
-
-    func debugRecordSync(coordinate: CLLocationCoordinate2D) {
-        lastSentCoordinate = coordinate
-        lastSyncDate = Date()
-        syncCount += 1
-    }
 }
 #endif

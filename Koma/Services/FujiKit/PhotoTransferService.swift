@@ -176,13 +176,6 @@ final class PhotoTransferService: ObservableObject {
 
     init() {
         reloadLibrary()
-        #if DEBUG && targetEnvironment(simulator)
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard let self, self.importedDays.isEmpty else { return }
-            self.loadSampleFrames()
-        }
-        #endif
     }
 
     // MARK: - Wi-Fi Gallery Connect (BLE Wake via shared Koma GATTClient → NEHotspotConfiguration → PTP/IP)
@@ -880,7 +873,6 @@ final class PhotoTransferService: ObservableObject {
     }
 }
 
-#if DEBUG
 extension PhotoTransferService {
     var hasSampleFrames: Bool {
         importedDays.contains { $0.day == "2026-12-21" && $0.photos.contains { $0.route == "sample" } }
@@ -1014,4 +1006,3 @@ extension PhotoTransferService {
         return mutable as Data
     }
 }
-#endif

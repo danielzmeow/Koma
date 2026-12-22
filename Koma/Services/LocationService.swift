@@ -119,7 +119,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
                 placeName = nil
                 geocoder.cancelGeocode()
             }
-            if authorization == .authorizedAlways || authorization == .authorizedWhenInUse {
+            if isRunning, authorization == .authorizedAlways || authorization == .authorizedWhenInUse {
                 self.manager.allowsBackgroundLocationUpdates = true
             }
         }
@@ -175,7 +175,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
             if parts.contains(where: { $0.contains(c) || c.contains($0) }) { continue }
             parts.append(c)
         }
-        if parts.isEmpty { return p.name ?? "Unknown location" }
+        if parts.isEmpty { return p.name ?? String(localized: "Unknown location") }
         return parts.prefix(2).joined(separator: ", ")
     }
 
@@ -185,9 +185,8 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 }
 
-#if DEBUG
 extension LocationService {
-    func applyDebugLocation(
+    func applyDemoLocation(
         _ location: CLLocation?,
         placeName: String?,
         authorization: CLAuthorizationStatus? = nil
@@ -199,4 +198,3 @@ extension LocationService {
         }
     }
 }
-#endif

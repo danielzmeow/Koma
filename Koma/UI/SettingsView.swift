@@ -2,8 +2,9 @@
 //  SettingsView.swift
 //  Koma
 //
-//  The "Settings" tab: background geotag switch, location & transfer prefs,
-//  paired Fujifilm camera info, activity log, and app info.
+//  The "Settings" tab: background geotag switch, camera & location prefs,
+//  appearance, Demo Mode, acknowledgements, and app info with clean iOS
+//  iconography and grouped visual hierarchy.
 //
 
 import CoreLocation
@@ -25,80 +26,190 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Status") {
-                    Toggle("Koma Active", isOn: $backgroundActive)
-                        .tint(.green)
-                        .onChange(of: backgroundActive) { _, value in
-                            if model.isBackgroundActive != value {
-                                model.setBackgroundActive(value)
-                            }
-                        }
-                        .onChange(of: model.isBackgroundActive) { _, value in
-                            if backgroundActive != value {
-                                backgroundActive = value
-                            }
-                        }
-                }
-
-                Section("Location") {
-                    LabeledContent("Access", value: authorizationLabel)
-                    if model.location.authorization != .authorizedAlways {
-                        Button(locationActionTitle, action: handleLocationButton)
+                // MARK: - Koma Active & Demo Mode
+                Section {
+                    Toggle(isOn: $backgroundActive) {
+                        SettingsRowLabel(
+                            title: "Koma Active",
+                            subtitle: backgroundActive ? "Background geotagging enabled" : "Paused",
+                            icon: "dot.radiowaves.left.and.right",
+                            color: .komaActive
+                        )
                     }
+                    .tint(.green)
+                    .onChange(of: backgroundActive) { _, value in
+                        if model.isBackgroundActive != value {
+                            model.setBackgroundActive(value)
+                        }
+                    }
+                    .onChange(of: model.isBackgroundActive) { _, value in
+                        if backgroundActive != value {
+                            backgroundActive = value
+                        }
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { model.isDemoMode },
+                        set: { model.setDemoMode($0) }
+                    )) {
+                        SettingsRowLabel(
+                            title: "Demo Mode",
+                            subtitle: "Simulated camera, frames & slots",
+                            icon: "sparkles",
+                            color: .indigo
+                        )
+                    }
+                    .tint(.indigo)
                 }
 
-                Section("Transfer") {
-                    Toggle("Auto-Save to Photos", isOn: Binding(
-                        get: { model.transfer.autoSaveToPhotos },
-                        set: { model.transfer.autoSaveToPhotos = $0 }
-                    ))
-                        .tint(.green)
-                    LabeledContent("Library Folder", value: String(localized: "On My iPhone / Koma"))
-                }
-
+                // MARK: - Camera
                 Section("Camera") {
                     if let paired = model.camera.pairedCamera {
-                        LabeledContent("Paired", value: paired.displayName)
-                        LabeledContent("Link", value: paired.connectionDescription)
-                        if let fw = model.camera.firmwareVersion {
-                            LabeledContent("Firmware", value: fw)
+                        LabeledContent {
+                            Text(paired.displayName)
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            SettingsRowLabel(title: "Paired", icon: "camera.fill", color: .primary)
                         }
-                        Button("Forget Camera", role: .destructive) {
+
+                        LabeledContent {
+                            Text(paired.connectionDescription)
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            SettingsRowLabel(title: "Link", icon: "lock.shield.fill", color: .komaActive)
+                        }
+
+                        if let fw = model.camera.firmwareVersion {
+                            LabeledContent {
+                                Text(fw)
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            } label: {
+                                SettingsRowLabel(title: "Firmware", icon: "cpu", color: .gray)
+                            }
+                        }
+
+                        Button(role: .destructive) {
                             confirmingForget = true
+                        } label: {
+                            SettingsRowLabel(title: "Forget Camera", icon: "trash.fill", color: .komaAlert, titleColor: .komaAlert)
                         }
                     }
+
                     NavigationLink {
                         SupportedDevicesView()
                     } label: {
-                        LabeledContent("Supported Cameras", value: "Fujifilm X & GFX")
+                        SettingsRowLabel(title: "Supported Cameras", icon: "camera.on.rectangle.fill", color: .blue)
                     }
+
                     NavigationLink {
                         ActivityView()
                     } label: {
-                        LabeledContent("Activity Log", value: "\(model.logLines.count)")
+                        LabeledContent {
+                            Text("\(model.logLines.count)")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            SettingsRowLabel(title: "Activity Log", icon: "list.bullet.rectangle.portrait.fill", color: .orange)
+                        }
                     }
                 }
 
-                Section("Identity") {
-                    TextField("Name shown on camera", text: $identityName)
-                        .onSubmit { PairedCameraStore.identityName = identityName }
-                }
-
+                // MARK: - Location & Transfer
                 Section {
-                    Toggle("Write speed into geotag", isOn: $writesSpeed)
-                        .tint(.green)
-                        .onChange(of: writesSpeed) { _, value in
-                            PairedCameraStore.writesSpeed = value
-                        }
+                    LabeledContent {
+                        Text(authorizationLabel)
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        SettingsRowLabel(title: "Location Access", icon: "location.fill", color: .blue)
+                    }
+
+                    if model.camera.state == .ready, model.location.authorization != .authorizedAlways {
+                        Button(locationActionTitle, action: handleLocationButton)
+                            .foregroundStyle(.blue)
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { model.transfer.autoSaveToPhotos },
+                        set: { model.transfer.autoSaveToPhotos = $0 }
+                    )) {
+                        SettingsRowLabel(title: "Auto-Save to Photos", icon: "photo.on.rectangle.angled", color: .pink)
+                    }
+                    .tint(.green)
+
+                    LabeledContent {
+                        Text(String(localized: "On My iPhone / Koma"))
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        SettingsRowLabel(title: "Library Folder", icon: "folder.fill", color: .cyan)
+                    }
                 } header: {
-                    Text("Experimental")
+                    Text("Location & Transfer")
                 } footer: {
-                    Text("Supported by select cameras only.")
+                    if model.camera.state != .ready {
+                        Text("Location is only requested while a camera is connected.")
+                    }
                 }
 
+                // MARK: - Appearance
+                Section("Appearance") {
+                    Picker(selection: $cameraFinish) {
+                        Text("Automatic").tag("automatic")
+                        Text("Silver & Black").tag("silver")
+                        Text("Black").tag("black")
+                    } label: {
+                        SettingsRowLabel(title: "Camera Finish", icon: "paintpalette.fill", color: .purple)
+                    }
+
+                    NavigationLink {
+                        AppIconPickerView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(currentAppIcon.previewAssetName)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(1, contentMode: .fit)
+                                .frame(width: 28, height: 28)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Color.komaHairline, lineWidth: 0.5)
+                                )
+                            Text("App Icon")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(currentAppIcon.title)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                // MARK: - Advanced
+                Section {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(icon: "person.text.rectangle.fill", color: .teal)
+                        TextField("Name shown on camera", text: $identityName)
+                            .onSubmit { PairedCameraStore.identityName = identityName }
+                    }
+
+                    Toggle(isOn: $writesSpeed) {
+                        SettingsRowLabel(title: "Write speed into geotag", icon: "speedometer", color: .orange)
+                    }
+                    .tint(.green)
+                    .onChange(of: writesSpeed) { _, value in
+                        PairedCameraStore.writesSpeed = value
+                    }
+                } header: {
+                    Text("Advanced")
+                } footer: {
+                    Text("Speed geotagging is supported by select cameras only.")
+                }
+
+                // MARK: - Acknowledgements & About
                 Section("Acknowledgements") {
                     Link(destination: URL(string: "https://github.com/missuo/Koko")!) {
-                        HStack {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(icon: "location.north.line.fill", color: .komaActive)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Koko")
                                     .foregroundStyle(.primary)
@@ -114,7 +225,8 @@ struct SettingsView: View {
                     }
 
                     Link(destination: URL(string: "https://github.com/maam00/fujikit")!) {
-                        HStack {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(icon: "film.stack.fill", color: .orange)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("FujiKit")
                                     .foregroundStyle(.primary)
@@ -130,39 +242,32 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Appearance") {
-                    Picker("Camera Finish", selection: $cameraFinish) {
-                        Text("Automatic").tag("automatic")
-                        Text("Silver & Black").tag("silver")
-                        Text("Black").tag("black")
-                    }
-                    NavigationLink {
-                        AppIconPickerView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(currentAppIcon.previewAssetName)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(1, contentMode: .fit)
-                                .frame(width: 30, height: 30)
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(Color.komaHairline, lineWidth: 0.5)
-                                )
-                            Text("App Icon")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text(currentAppIcon.title)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                Section {
+                    HStack(spacing: 14) {
+                        Image(currentAppIcon.previewAssetName)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(1, contentMode: .fit)
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(Color.komaHairline, lineWidth: 0.5)
+                            )
 
-                Section("About") {
-                    LabeledContent("App", value: "Koma")
-                    LabeledContent("Bundle ID", value: Bundle.main.bundleIdentifier ?? "net.danielz.Koma")
-                    LabeledContent("Version", value: appVersion)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Koma")
+                                .font(.headline)
+                            Text("Version \(appVersion)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text(Bundle.main.bundleIdentifier ?? "net.danielz.Koma")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 4)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -231,5 +336,43 @@ struct SettingsView: View {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "\(v) (\(b))"
+    }
+}
+
+// MARK: - Settings Row Components
+
+private struct SettingsIconBadge: View {
+    let icon: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: 28, height: 28)
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+}
+
+private struct SettingsRowLabel: View {
+    let title: LocalizedStringKey
+    var subtitle: LocalizedStringKey? = nil
+    let icon: String
+    let color: Color
+    var titleColor: Color = .primary
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SettingsIconBadge(icon: icon, color: color)
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .foregroundStyle(titleColor)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }

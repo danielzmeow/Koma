@@ -156,7 +156,8 @@ struct HomeView: View {
 
     private var permissionBanner: AnyView? {
         guard paired != nil,
-              state != .paused,
+              state == .ready,
+              !model.isDemoMode,
               model.location.authorization != .authorizedAlways else {
             return nil
         }
@@ -171,7 +172,7 @@ struct HomeView: View {
                         .font(.subheadline)
                         .foregroundStyle(Color.komaWaiting)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(isDenied ? "Location Access Needed" : "Enable Always Location")
+                        Text(isDenied ? String(localized: "Location Access Needed") : String(localized: "Enable Always Location"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                         Text("Required for background EXIF geotagging")
@@ -186,11 +187,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color.komaWaiting.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.komaWaiting.opacity(0.28), lineWidth: 1)
-                )
+                .komaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), tint: Color.komaWaiting, interactive: true)
             }
             .buttonStyle(.plain)
         )
@@ -330,7 +327,7 @@ struct HomeView: View {
         HStack(spacing: 12) {
             ProgressView()
                 .tint(Color.komaWaiting)
-            Text(state == .handshaking ? "Connecting…" : "Looking for Camera…")
+            Text(state == .handshaking ? String(localized: "Connecting…") : String(localized: "Looking for Camera…"))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
             Spacer()
@@ -538,8 +535,7 @@ private struct SquareMapHeroShell<HUDContent: View>: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.primary)
                             .frame(width: 28, height: 28)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(Color.komaHairline, lineWidth: 0.6))
+                            .komaGlassCircle(interactive: true)
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 12)
@@ -589,8 +585,7 @@ private struct SquareMapHeroShell<HUDContent: View>: View {
             .foregroundStyle(.primary)
             .padding(.horizontal, 8)
             .padding(.vertical, 4.5)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.komaHairline, lineWidth: 0.6))
+            .komaGlassCapsule(interactive: false)
     }
 }
 

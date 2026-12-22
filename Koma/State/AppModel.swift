@@ -22,10 +22,9 @@ final class AppModel: ObservableObject {
 
     /// Rolling in-memory log for the Activity log view.
     @Published private(set) var logLines: [String] = []
+    @Published private(set) var isDemoMode: Bool = UserDefaults.standard.bool(forKey: AppModel.demoModeKey)
 
-    #if DEBUG
-    @Published private(set) var debugScenario: DebugScenario = .live
-    #endif
+    private static let demoModeKey = "koma.demoMode"
 
     private var booted = false
     private var cancellables: Set<AnyCancellable> = []
@@ -72,18 +71,20 @@ final class AppModel: ObservableObject {
             .store(in: &cancellables)
 
         camera.$state
-            .map { $0 == .handshaking || $0 == .ready }
+            .map { $0 == .ready }
             .removeDuplicates()
-            .sink { [weak self] needsLocation in
-                #if DEBUG
-                if self?.debugScenario != .live { return }
-                #endif
-                if needsLocation { self?.location.start() } else { self?.location.stop() }
+            .sink { [weak self] isConnected in
+                guard let self, !self.isDemoMode else { return }
+                if isConnected { self.location.start() } else { self.location.stop() }
             }
             .store(in: &cancellables)
 
-        camera.bootstrap()
-        syncLiveActivityOnLaunch()
+        if isDemoMode {
+            applyDemoMode(true)
+        } else {
+            camera.bootstrap()
+            syncLiveActivityOnLaunch()
+        }
     }
 
     func requestLocationPermission() {
@@ -244,194 +245,70 @@ final class AppModel: ObservableObject {
         f.dateFormat = "HH:mm:ss"
         return f
     }()
-}
+    // MARK: Demo Mode
 
-#if DEBUG
-enum DebugScenario: String, CaseIterable, Identifiable {
-    case live = "Live (Hardware)"
-    case ready = "Connected & Tagging"
-    case searching = "Looking for Camera"
-    case disconnected = "Camera Away"
-    case unpaired = "Unpaired"
-    case paused = "Paused"
-    case bluetoothOff = "Bluetooth Off"
-
-    var id: String { rawValue }
-}
-
-extension AppModel {
-    private static let debugCamera = PairedCamera(
+    private static let demoCamera = PairedCamera(
         identifier: UUID(uuidString: "11111111-2222-3333-4444-555555555551")!,
         name: "X-E5",
         fujifilmVariant: .secure
     )
 
-    private static func makeDebugLocation(age: TimeInterval = 2) -> CLLocation {
-        CLLocation(
-            coordinate: CLLocationCoordinate2D(latitude: 31.205830, longitude: 121.446120),
-            altitude: 14.2,
-            horizontalAccuracy: 5.0,
-            verticalAccuracy: 4.0,
-            timestamp: Date().addingTimeInterval(-age)
-        )
+    func setDemoMode(_ enabled: Bool) {
+        guard isDemoMode != enabled else { return }
+        isDemoMode = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.demoModeKey)
+        applyDemoMode(enabled)
     }
 
-    func applyDebugScenario(_ scenario: DebugScenario) {
-        debugScenario = scenario
-        let coord = CLLocationCoordinate2D(latitude: 31.205830, longitude: 121.446120)
-
-        switch scenario {
-        case .live:
-            location.applyDebugLocation(nil, placeName: nil)
-            camera.applyDebugState(
-                state: camera.pairedCamera == nil ? .noCamera : .disconnected,
-                pairedCamera: PairedCameraStore.load(),
-                lastSyncDate: nil,
-                lastSentCoordinate: nil,
-                syncCount: 0,
-                isActive: PairedCameraStore.backgroundActive
+    private func applyDemoMode(_ enabled: Bool) {
+        if enabled {
+            location.stop()
+            let coord = CLLocationCoordinate2D(latitude: 31.205830, longitude: 121.446120)
+            let loc = CLLocation(
+                coordinate: coord,
+                altitude: 14.2,
+                horizontalAccuracy: 5.0,
+                verticalAccuracy: 4.0,
+                timestamp: Date().addingTimeInterval(-1)
             )
-            logLines = []
-
-        case .unpaired:
-            camera.applyDebugState(
-                state: .noCamera,
-                pairedCamera: nil,
-                lastSyncDate: nil,
-                lastSentCoordinate: nil,
-                syncCount: 0,
-                isActive: true
-            )
-            location.applyDebugLocation(nil, placeName: nil, authorization: .notDetermined)
-            logLines = []
-
-        case .searching:
-            camera.applyDebugState(
-                state: .searching,
-                pairedCamera: Self.debugCamera,
-                lastSyncDate: Date().addingTimeInterval(-420),
-                lastSentCoordinate: nil,
-                syncCount: 12,
-                isActive: true
-            )
-            location.applyDebugLocation(nil, placeName: nil, authorization: .authorizedAlways)
-            logLines = [
-                "[18:10:02] Restored paired camera: FUJIFILM X-E5",
-                "[18:10:03] Searching for FUJIFILM X-E5 over BLE…",
-            ]
-
-        case .ready:
-            let loc = Self.makeDebugLocation(age: 1)
-            camera.applyDebugState(
+            camera.applyDemoState(
                 state: .ready,
-                pairedCamera: Self.debugCamera,
+                pairedCamera: Self.demoCamera,
                 lastSyncDate: Date().addingTimeInterval(-3),
                 lastSentCoordinate: coord,
                 syncCount: 42,
                 isActive: true
             )
-            location.applyDebugLocation(
+            location.applyDemoLocation(
                 loc,
-                placeName: "Hengshan Rd 880, Xuhui",
+                placeName: String(localized: "Hengshan Rd 880, Xuhui"),
                 authorization: .authorizedAlways
             )
+            transfer.loadSampleFrames()
+            studio.connectDemoSlots()
             logLines = [
-                "[18:12:04] Connected to FUJIFILM X-E5 (Secure)",
-                "[18:12:05] Handshake complete · Geotag interval 10s",
-                "[18:14:21] Sent GPS 31.205830, 121.446120 (alt 14m)",
-                "[18:16:33] Sent GPS 31.205830, 121.446120 (alt 14m)",
+                "[Demo] Connected to FUJIFILM X-E5 (Secure)",
+                "[Demo] Handshake complete · Geotag interval 10s",
+                "[Demo] Sent GPS 31.205830, 121.446120 (alt 14m)",
+                "[Demo] Loaded 6 sample frames & C1–C7 demo slots",
             ]
-
-        case .disconnected:
-            let loc = Self.makeDebugLocation(age: 920)
-            camera.applyDebugState(
-                state: .disconnected,
-                pairedCamera: Self.debugCamera,
-                lastSyncDate: Date().addingTimeInterval(-920),
-                lastSentCoordinate: coord,
-                syncCount: 42,
-                isActive: true
-            )
-            location.applyDebugLocation(
-                loc,
-                placeName: "Hengshan Rd 880, Xuhui",
-                authorization: .authorizedAlways
-            )
-            logLines = [
-                "[18:03:11] Sent GPS 31.205830, 121.446120 (alt 14m)",
-                "[18:05:40] Camera disconnected — waiting for auto-reconnect",
-            ]
-
-        case .paused:
-            camera.applyDebugState(
-                state: .paused,
-                pairedCamera: Self.debugCamera,
-                lastSyncDate: Date().addingTimeInterval(-1800),
-                lastSentCoordinate: coord,
-                syncCount: 42,
-                isActive: false
-            )
-            location.applyDebugLocation(nil, placeName: nil, authorization: .authorizedAlways)
-            logLines = [
-                "[17:50:00] Koma paused by user",
-            ]
-
-        case .bluetoothOff:
-            camera.applyDebugState(
-                state: .bluetoothOff,
-                pairedCamera: Self.debugCamera,
+        } else {
+            location.stop()
+            location.applyDemoLocation(nil, placeName: nil)
+            let saved = PairedCameraStore.load()
+            camera.applyDemoState(
+                state: saved == nil ? .noCamera : .disconnected,
+                pairedCamera: saved,
                 lastSyncDate: nil,
                 lastSentCoordinate: nil,
                 syncCount: 0,
-                isActive: true
+                isActive: PairedCameraStore.backgroundActive
             )
-            location.applyDebugLocation(nil, placeName: nil, authorization: .authorizedWhenInUse)
-            logLines = [
-                "[18:15:00] Bluetooth powered off",
-            ]
+            transfer.clearSampleFrames()
+            Task { await studio.disconnectUSBRecipes() }
+            logLines = []
+            camera.bootstrap()
+            syncLiveActivityOnLaunch()
         }
-
-        switch scenario {
-        case .unpaired:
-            liveActivity.end()
-        case .live:
-            if let paired = camera.pairedCamera, camera.isActive {
-                startLiveActivity(for: paired)
-            } else {
-                liveActivity.end()
-            }
-        case .ready, .searching, .disconnected, .paused, .bluetoothOff:
-            if let paired = camera.pairedCamera {
-                startLiveActivity(for: paired)
-            }
-        }
-    }
-
-    func debugTriggerSyncPulse() {
-        let jitterLat = Double.random(in: -0.00015...0.00015)
-        let jitterLon = Double.random(in: -0.00015...0.00015)
-        let coord = CLLocationCoordinate2D(
-            latitude: 31.205830 + jitterLat,
-            longitude: 121.446120 + jitterLon
-        )
-        let loc = CLLocation(
-            coordinate: coord,
-            altitude: 14.0 + Double.random(in: -1.5...1.5),
-            horizontalAccuracy: Double.random(in: 3...8),
-            verticalAccuracy: 4.0,
-            timestamp: Date()
-        )
-        location.applyDebugLocation(loc, placeName: location.placeName ?? "Hengshan Rd 880, Xuhui")
-        camera.debugRecordSync(coordinate: coord)
-        appendLog(String(format: "Sent GPS %.6f, %.6f (alt %.0fm)", coord.latitude, coord.longitude, loc.altitude))
-        refreshLiveActivity(force: true)
-    }
-
-    func debugToggleLocationAuth() {
-        let next: CLAuthorizationStatus = location.authorization == .authorizedAlways
-            ? .authorizedWhenInUse
-            : .authorizedAlways
-        location.applyDebugLocation(location.location, placeName: location.placeName, authorization: next)
     }
 }
-#endif
