@@ -8,6 +8,7 @@
 //
 
 import CoreLocation
+import FujiKit
 import SwiftUI
 import UIKit
 
@@ -126,6 +127,26 @@ struct SettingsView: View {
                         SettingsRowLabel(title: "Auto-Save to Photos", icon: "photo.on.rectangle.angled", color: .pink)
                     }
                     .tint(.green)
+
+                    NavigationLink {
+                        CameraWifiPasswordView(transfer: model.transfer)
+                    } label: {
+                        LabeledContent {
+                            if let ssid = model.transfer.activeOrLastWifiCredentials?.ssid {
+                                Text(ssid)
+                                    .font(.subheadline.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        } label: {
+                            SettingsRowLabel(
+                                title: "Camera Wi-Fi",
+                                subtitle: "Hotspot name & password",
+                                icon: "wifi",
+                                color: .blue
+                            )
+                        }
+                    }
 
                     LabeledContent {
                         Text(String(localized: "On My iPhone / Koma"))
