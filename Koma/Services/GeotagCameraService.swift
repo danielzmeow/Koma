@@ -33,7 +33,9 @@ enum CameraConnectionState: Equatable {
 final class GeotagCameraService: NSObject, ObservableObject {
     // MARK: Observable state
 
-    @Published private(set) var state: CameraConnectionState = .noCamera
+    @Published private(set) var state: CameraConnectionState = .noCamera {
+        didSet { if state != .ready { batteryPercent = nil } }
+    }
     @Published private(set) var pairedCamera: PairedCamera? {
         didSet {
             if oldValue?.identifier != pairedCamera?.identifier {
@@ -48,6 +50,8 @@ final class GeotagCameraService: NSObject, ObservableObject {
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var lastSentCoordinate: CLLocationCoordinate2D?
     @Published private(set) var syncCount = 0
+    @Published private(set) var batteryPercent: Int?
+    private let batteryLevel = CBUUID(string: "2A19")
     @Published private(set) var firmwareVersion: String?
     @Published private(set) var reportedModel: String?
     /// Master switch: when false, Koma stands fully down (no BLE, no location).
@@ -470,6 +474,10 @@ extension GeotagCameraService: DriverHost {
         state = .ready
         log("Ready — feeding GPS to \(pairedCamera?.displayName ?? "camera").")
         driver?.pushGeotag()
+        if let level = characteristicsByUUID[batteryLevel] {
+            if level.properties.contains(.read) { peripheral?.readValue(for: level) }
+            if level.properties.contains(.notify) { peripheral?.setNotifyValue(true, for: level) }
+        }
         refreshDeviceIdentity()
     }
 
@@ -637,6 +645,12 @@ extension GeotagCameraService: CBPeripheralDelegate {
             }
 
             guard error == nil else { return }
+
+            if characteristic.uuid == batteryLevel, state == .ready, self.peripheral === peripheral,
+               let percent = data.first, percent <= 100 {
+                batteryPercent = Int(percent)
+                return
+            }
 
             // 2. Deliver notification to Koma's Fujifilm geotag driver.
             driver?.didUpdateValue(for: characteristic.uuid, bytes: [UInt8](data))

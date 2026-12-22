@@ -1,15 +1,5 @@
-//
-//  CameraAssetCatalog.swift
-//  Koma
-//
-//  Resolves a paired Fujifilm camera to its bundled `.usdz` 3D model (if present),
-//  falling back cleanly to the matched rangefinder or pentaprism vector stage.
-//
-
 import Foundation
 
-/// Physical silhouette family used for the fallback hardware illustration
-/// when a model-specific `.usdz` is not bundled yet.
 enum CameraBodyStyle: Equatable, Sendable {
     /// Flat-top rangefinder style (e.g. X-E5, X100VI, X-Pro3, X-M5, GFX100RF).
     case rangefinder
@@ -18,15 +8,6 @@ enum CameraBodyStyle: Equatable, Sendable {
 }
 
 enum CameraAssetCatalog {
-    static func usdzURL(for camera: PairedCamera) -> URL? {
-        for candidate in candidateResourceNames(for: camera) {
-            if let url = Bundle.main.url(forResource: candidate, withExtension: "usdz") {
-                return url
-            }
-        }
-        return nil
-    }
-
     static func bodyStyle(forCameraNamed name: String) -> CameraBodyStyle {
         let upper = name.uppercased()
         let rangefinderTokens = [
@@ -52,27 +33,6 @@ enum CameraAssetCatalog {
 
     static func bodyStyle(for camera: DiscoveredCamera) -> CameraBodyStyle {
         bodyStyle(forCameraNamed: camera.name)
-    }
-
-    static func candidateResourceNames(for camera: PairedCamera) -> [String] {
-        let rawModel = stripBrandPrefix(from: camera.name)
-        let compact = rawModel.replacingOccurrences(of: " ", with: "")
-        let alnum = compact.replacingOccurrences(of: "-", with: "")
-        let slug = rawModel
-            .replacingOccurrences(of: " ", with: "-")
-            .replacingOccurrences(of: "--", with: "-")
-
-        var names: [String] = [
-            "FUJIFILM-\(slug)",
-            slug,
-            compact,
-            alnum,
-            "Fujifilm-Generic",
-            "Fujifilm",
-        ]
-        var seen = Set<String>()
-        names = names.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
-        return names
     }
 
     static func modelTitle(for camera: PairedCamera) -> String {

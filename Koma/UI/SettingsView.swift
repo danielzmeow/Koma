@@ -20,6 +20,7 @@ struct SettingsView: View {
     @State private var confirmingForget = false
     @State private var currentAppIcon: KomaAppIcon = .current
 
+    @AppStorage("cameraFinish") private var cameraFinish = "automatic"
 
     var body: some View {
         NavigationStack {
@@ -130,6 +131,11 @@ struct SettingsView: View {
                 }
 
                 Section("Appearance") {
+                    Picker("Camera Finish", selection: $cameraFinish) {
+                        Text("Automatic").tag("automatic")
+                        Text("Silver & Black").tag("silver")
+                        Text("Black").tag("black")
+                    }
                     NavigationLink {
                         AppIconPickerView()
                     } label: {
