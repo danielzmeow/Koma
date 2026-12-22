@@ -20,7 +20,7 @@ Koma keeps the single CoreBluetooth central inherited from Koko. Creating a seco
 | `CameraWifiSession` | Own one optional hotspot join and a `FujiWifiCamera`. FujiKit handles hidden/open networks, read-only PTP/IP, retries and download resumption. |
 | `PhotoTransferService` | Serialize gallery changes and thumbnail/import work. Finish the previous session’s close and leave before another join. An empty manual SSID uses the existing network without joining or leaving. |
 
-The client name is frozen at BLE registration and reused for PTP/IP. Profile selection uses the discovered characteristics. Firmware version numbers vary by model. The original Koko [plan](PLAN.md) describes the pre-integration app.
+The client name is frozen at BLE registration and reused for PTP/IP. Profile selection uses the discovered characteristics. Firmware version numbers vary by model.
 
 ### Wireless validation
 
