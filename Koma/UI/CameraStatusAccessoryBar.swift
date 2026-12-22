@@ -125,7 +125,100 @@ struct CameraStatusAccessoryBar: View {
         }
     }
 
+    private var showsLocalSelectionControls: Bool {
+        selection == .transfer && transfer.isSelectingLocal
+    }
+
     var body: some View {
+        Group {
+            if showsLocalSelectionControls {
+                localSelectionAccessoryContent
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else {
+                cameraStatusAccessoryContent
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 48)
+        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: showsLocalSelectionControls)
+    }
+
+    private var localSelectionAccessoryContent: some View {
+        let selectedFrames = transfer.selectedLocalFrames
+        let exportable = selectedFrames.map(\.primary).filter(\.canSaveToPhotos)
+        let shareURLs = selectedFrames.map(\.primary.url)
+        let canSave = !exportable.isEmpty && !transfer.isSavingLocal
+        let canAct = !selectedFrames.isEmpty && !transfer.isSavingLocal
+        let rawOnly = !selectedFrames.isEmpty && exportable.isEmpty
+
+        return HStack(spacing: 6) {
+            ShareLink(items: shareURLs) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(canAct ? Color.primary : Color.secondary)
+                    .frame(width: 42, height: 42)
+                    .background(Color.komaSubtleFill, in: Circle())
+                    .opacity(canAct ? 1 : 0.35)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canAct)
+            .accessibilityLabel("Share")
+
+            Button {
+                transfer.onSaveSelectedLocal?()
+            } label: {
+                Group {
+                    if rawOnly {
+                        Text("RAW files stay in Koma.")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label(
+                            exportable.isEmpty
+                                ? String(localized: "Save to Photos")
+                                : String(localized: "Save \(exportable.count) to Photos"),
+                            systemImage: "square.and.arrow.down"
+                        )
+                        .font(.system(size: 14, weight: .semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .foregroundStyle(Color.komaPrimaryButtonFg)
+                    }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
+                .background(
+                    rawOnly ? Color.komaSubtleFill : Color.komaPrimaryButtonBg,
+                    in: Capsule()
+                )
+                .opacity(rawOnly ? 1 : (canSave ? 1 : 0.32))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSave)
+            .accessibilityValue(Text("\(selectedFrames.count) selected"))
+
+            Button {
+                transfer.onDeleteSelectedLocal?()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(canAct ? Color.komaAlert : Color.secondary)
+                    .frame(width: 42, height: 42)
+                    .background(Color.komaSubtleFill, in: Circle())
+                    .opacity(canAct ? 1 : 0.35)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canAct)
+            .accessibilityLabel("Delete from Koma")
+        }
+        .padding(.horizontal, 4)
+        .animation(.smooth(duration: 0.2), value: selectedFrames.count)
+    }
+
+    private var cameraStatusAccessoryContent: some View {
         HStack(spacing: 10) {
             leadingGlyph
 
@@ -151,8 +244,6 @@ struct CameraStatusAccessoryBar: View {
             trailingControl
         }
         .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity)
-        .frame(height: 48)
         .overlay(alignment: .bottom) {
             if transfer.isImporting {
                 GeometryReader { geo in
