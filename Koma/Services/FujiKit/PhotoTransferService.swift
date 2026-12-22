@@ -164,6 +164,17 @@ final class PhotoTransferService: ObservableObject {
         }
     }
     private(set) var frames: [LocalFrame] = []
+
+    // Local gallery multi-select state (shared with CameraStatusAccessoryBar on iOS 26+)
+    @Published var isSelectingLocal = false
+    @Published var selectedLocalIDs: Set<String> = []
+    @Published var isSavingLocal = false
+    var onSaveSelectedLocal: (() -> Void)?
+    var onDeleteSelectedLocal: (() -> Void)?
+
+    var selectedLocalFrames: [LocalFrame] {
+        frames.filter { selectedLocalIDs.contains($0.id) }
+    }
     @Published private(set) var resultText: String?
     @Published private(set) var retryFailed: (() -> Void)?
     private var libraryScan: Task<Void, Never>?
@@ -907,10 +918,14 @@ extension ImportLibrary {
 
 extension PhotoTransferService {
     var hasSampleFrames: Bool {
-        importedDays.contains { $0.day == "2026-12-21" && $0.photos.contains { $0.route == "sample" } }
+        importedDays.contains { $0.photos.contains { $0.route == "sample" } }
     }
 
     func loadSampleFrames() {
+        libraryScan?.cancel()
+        libraryScan = nil
+        isLoadingLibrary = false
+
         let specs: [(name: String, sim: FilmSimulation, shutter: Double, aperture: Double, iso: Int, colors: [UIColor])] = [
             ("DSCF1842.JPG", .classicChrome, 1.0 / 500.0, 2.0, 160, [
                 UIColor(red: 0.16, green: 0.24, blue: 0.30, alpha: 1),
@@ -948,7 +963,15 @@ extension PhotoTransferService {
             .appendingPathComponent("KomaSampleFrames", isDirectory: true)
         try? FileManager.default.createDirectory(at: sampleDir, withIntermediateDirectories: true)
 
-        var photos: [ImportedPhoto] = []
+        let dayFormatter = DateFormatter()
+        dayFormatter.calendar = Calendar(identifier: .gregorian)
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.dateFormat = "yyyy-MM-dd"
+        let todayKey = dayFormatter.string(from: Date())
+        let yesterdayKey = dayFormatter.string(from: Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date())
+
+        var todayPhotos: [ImportedPhoto] = []
+        var yesterdayPhotos: [ImportedPhoto] = []
         for (index, spec) in specs.enumerated() {
             let fileURL = sampleDir.appendingPathComponent(spec.name)
             let data = Self.renderSampleJPEG(
@@ -959,12 +982,13 @@ extension PhotoTransferService {
             )
             try? data.write(to: fileURL, options: .atomic)
             let exif = Self.readHeadEXIF(url: fileURL)
-            photos.append(ImportedPhoto(
+            let dayKey = index < 4 ? todayKey : yesterdayKey
+            let photo = ImportedPhoto(
                 id: fileURL.path,
                 url: fileURL,
                 thumbnailURL: fileURL,
                 fileName: spec.name,
-                day: "2026-12-21",
+                day: dayKey,
                 kind: .jpeg,
                 fileSize: data.count,
                 cameraModel: "X-E5",
@@ -972,10 +996,18 @@ extension PhotoTransferService {
                 exif: exif,
                 look: .filmSimulation(spec.sim),
                 metadata: PhotoMetadata(url: fileURL)
-            ))
+            )
+            if index < 4 {
+                todayPhotos.append(photo)
+            } else {
+                yesterdayPhotos.append(photo)
+            }
         }
 
-        importedDays = [ImportedDayGroup(day: "2026-12-21", photos: photos)]
+        importedDays = [
+            ImportedDayGroup(day: todayKey, photos: todayPhotos),
+            ImportedDayGroup(day: yesterdayKey, photos: yesterdayPhotos),
+        ]
     }
 
     func clearSampleFrames() {
