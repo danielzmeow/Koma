@@ -59,7 +59,8 @@ final class GeotagCameraService: NSObject, ObservableObject {
     /// Provider for the latest location, queried lazily when needed.
     var locationProvider: (() -> CLLocation?)?
     /// Invoked whenever the connected camera explicitly requests a geotag fix.
-    var onLocationRequested: (() -> Void)?
+    /// Returns `true` when a fresh cached fix is already available to push right away.
+    var onLocationRequested: (() -> Bool)?
     /// Log sink (line-oriented), main actor.
     var onLog: ((String) -> Void)?
 
@@ -82,6 +83,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
     private var characteristics: [String: CBCharacteristic] = [:]
     private var bridge: KomaGATTBridge?
     private var driver: FujifilmDriver?
+    private var pendingLocationRequest = false
     private var handshake: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
     private var retry: Task<Void, Never>?
@@ -219,6 +221,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
         handshake = nil
         driver?.stop()
         driver = nil
+        pendingLocationRequest = false
         registration = nil
         geotagAvailable = false
         bridge?.invalidate(reason)
@@ -387,6 +390,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
         failedAttempts = 0
         registration = session
         lastSyncDate = nil
+        pendingLocationRequest = session.supportsGeotag
         state = .ready
         geotagAvailable = session.supportsGeotag
         log("Registered (\(session.variant.rawValue)), GPS \(session.supportsGeotag ? "available" : "unavailable").")
@@ -400,6 +404,32 @@ final class GeotagCameraService: NSObject, ObservableObject {
 
     func locationUpdated() {
         guard state == .ready, geotagAvailable else { return }
+        guard shouldPushCurrentLocation() else { return }
+        pushGeotagIfPossible()
+    }
+
+    private func shouldPushCurrentLocation(now: Date = .now) -> Bool {
+        if pendingLocationRequest || lastSyncDate == nil {
+            return true
+        }
+        guard let current = locationProvider?() else { return false }
+        if let lastSyncDate, now.timeIntervalSince(lastSyncDate) >= 15 {
+            return true
+        }
+        if let lastSentCoordinate {
+            let previous = CLLocation(latitude: lastSentCoordinate.latitude, longitude: lastSentCoordinate.longitude)
+            if current.distance(from: previous) >= 15 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func pushGeotagIfPossible() {
+        guard state == .ready, geotagAvailable else { return }
+        guard let location = locationProvider?(),
+              FujifilmDriver.packet(for: location, writesSpeed: writesSpeed) != nil else { return }
+        pendingLocationRequest = false
         driver?.pushGeotag()
     }
 
@@ -558,8 +588,11 @@ extension GeotagCameraService: CBPeripheralDelegate {
                   let (key, data) = bridge?.didUpdate(characteristic, error: error), state == .ready else { return }
             if key == Self.batteryLevel { updateBattery(data) }
             if key == FujiBLE.locationRequest, data.starts(with: FujifilmProtocol.geotagRequested) {
-                onLocationRequested?()
-                locationUpdated()
+                pendingLocationRequest = true
+                let hasFreshFix = onLocationRequested?() ?? true
+                if hasFreshFix {
+                    pushGeotagIfPossible()
+                }
             }
         }
     }

@@ -504,6 +504,13 @@ struct HomeView: View {
         switch model.location.authorization {
         case .denied, .restricted:
             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        case .authorizedWhenInUse:
+            if PairedCameraStore.hasAskedAlways {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            } else {
+                PairedCameraStore.hasAskedAlways = true
+                model.requestLocationPermission()
+            }
         default:
             model.requestLocationPermission()
         }

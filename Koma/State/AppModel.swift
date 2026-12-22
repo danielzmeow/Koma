@@ -76,7 +76,7 @@ final class AppModel: ObservableObject {
 
         camera.onPaired = { [weak self] in self?.startLiveActivityIfPaired() }
         camera.locationProvider = { [weak self] in self?.location.location }
-        camera.onLocationRequested = { [weak self] in self?.location.requestFixWindow() }
+        camera.onLocationRequested = { [weak self] in self?.location.requestFixForCamera() ?? false }
         camera.onLog = { [weak self] line in self?.appendLog(line) }
         location.onLog = { [weak self] line in self?.appendLog(line) }
         transfer.onLog = { [weak self] line in self?.appendLog(line) }
@@ -124,7 +124,10 @@ final class AppModel: ObservableObject {
 
     var isBackgroundActive: Bool { camera.isActive }
     func setBackgroundActive(_ active: Bool, keepLiveActivityWhenPaused: Bool = false) {
-        if !active, transfer.wifiPhase == .wakingBLE { transfer.disconnectWifi() }
+        if !active {
+            location.stop()
+            if transfer.wifiPhase == .wakingBLE { transfer.disconnectWifi() }
+        }
         camera.setActive(active)
         if active {
             startLiveActivityIfPaired()

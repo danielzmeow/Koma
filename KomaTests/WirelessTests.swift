@@ -306,97 +306,175 @@ extension WirelessTests {
     }
 
     @Test func backgroundLocationPolicyRespectsAuthorizationAndAppState() {
-        let stopped = LocationService.BackgroundPolicy.resolve(
-            authorization: .authorizedAlways, isRunning: false, inBackground: false
+        let disarmed = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedAlways, isArmed: false, isUpdating: false, inBackground: false
         )
-        #expect(!stopped.allowsBackgroundUpdates)
-        #expect(!stopped.keepBackgroundActivitySession)
-        #expect(!stopped.createBackgroundActivitySession)
+        #expect(!disarmed.allowsBackgroundUpdates)
+        #expect(!disarmed.keepBackgroundActivitySession)
+        #expect(!disarmed.createBackgroundActivitySession)
 
-        let alwaysFG = LocationService.BackgroundPolicy.resolve(
-            authorization: .authorizedAlways, isRunning: true, inBackground: false
+        let alwaysSleepingBG = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedAlways, isArmed: true, isUpdating: false, inBackground: true
         )
-        #expect(alwaysFG.allowsBackgroundUpdates)
-        #expect(!alwaysFG.showsBackgroundIndicator)
-        #expect(!alwaysFG.keepBackgroundActivitySession)
-        #expect(!alwaysFG.createBackgroundActivitySession)
+        #expect(!alwaysSleepingBG.allowsBackgroundUpdates)
+        #expect(!alwaysSleepingBG.showsBackgroundIndicator)
+        #expect(!alwaysSleepingBG.keepBackgroundActivitySession)
+        #expect(!alwaysSleepingBG.createBackgroundActivitySession)
 
-        let alwaysBG = LocationService.BackgroundPolicy.resolve(
-            authorization: .authorizedAlways, isRunning: true, inBackground: true
+        let alwaysAcquiringBG = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedAlways, isArmed: true, isUpdating: true, inBackground: true
         )
-        #expect(alwaysBG.allowsBackgroundUpdates)
-        #expect(!alwaysBG.keepBackgroundActivitySession)
-        #expect(!alwaysBG.createBackgroundActivitySession)
+        #expect(alwaysAcquiringBG.allowsBackgroundUpdates)
+        #expect(!alwaysAcquiringBG.showsBackgroundIndicator)
+        #expect(!alwaysAcquiringBG.keepBackgroundActivitySession)
+        #expect(!alwaysAcquiringBG.createBackgroundActivitySession)
 
         let whenInUseFG = LocationService.BackgroundPolicy.resolve(
-            authorization: .authorizedWhenInUse, isRunning: true, inBackground: false
+            authorization: .authorizedWhenInUse, isArmed: true, isUpdating: true, inBackground: false
         )
         #expect(whenInUseFG.allowsBackgroundUpdates)
         #expect(whenInUseFG.keepBackgroundActivitySession)
         #expect(whenInUseFG.createBackgroundActivitySession)
 
-        let whenInUseBG = LocationService.BackgroundPolicy.resolve(
-            authorization: .authorizedWhenInUse, isRunning: true, inBackground: true
+        // WhenInUse must retain its foreground-created session while armed in background
+        // even when GPS is sleeping between requests, so subsequent wakes can receive fixes.
+        let whenInUseSleepingBG = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedWhenInUse, isArmed: true, isUpdating: false, inBackground: true
         )
-        #expect(whenInUseBG.allowsBackgroundUpdates)
-        #expect(whenInUseBG.keepBackgroundActivitySession)
-        #expect(!whenInUseBG.createBackgroundActivitySession)
+        #expect(!whenInUseSleepingBG.allowsBackgroundUpdates)
+        #expect(whenInUseSleepingBG.keepBackgroundActivitySession)
+        #expect(!whenInUseSleepingBG.createBackgroundActivitySession)
+
+        let whenInUseDisarmed = LocationService.BackgroundPolicy.resolve(
+            authorization: .authorizedWhenInUse, isArmed: false, isUpdating: false, inBackground: true
+        )
+        #expect(!whenInUseDisarmed.allowsBackgroundUpdates)
+        #expect(!whenInUseDisarmed.keepBackgroundActivitySession)
+        #expect(!whenInUseDisarmed.createBackgroundActivitySession)
 
         let denied = LocationService.BackgroundPolicy.resolve(
-            authorization: .denied, isRunning: true, inBackground: false
+            authorization: .denied, isArmed: true, isUpdating: true, inBackground: false
         )
         #expect(!denied.allowsBackgroundUpdates)
         #expect(!denied.keepBackgroundActivitySession)
     }
 
-    @Test func locationDemandWindowSleepsWhenCameraIdleInBackgroundAndWakesOnDemand() async throws {
-        var inBackground = true
+    @Test func backgroundGPSAcquiresOneShotReusesFreshCacheAndSleepsImmediately() async throws {
+        var currentTime = Date(timeIntervalSince1970: 1_700_000_000)
+        var systemReportsBackground = false
+        var delivered: [CLLocation] = []
         var logs: [String] = []
-        let service = LocationService(idleTimeout: .milliseconds(80), isInBackground: { inBackground })
+
+        let service = LocationService(
+            cacheFreshness: 25,
+            targetAccuracy: 65,
+            refinementGrace: .milliseconds(50),
+            acquisitionTimeout: .milliseconds(120),
+            isInBackground: { systemReportsBackground },
+            now: { currentTime },
+            initialAuthorization: .authorizedAlways
+        )
+        service.onLocation = { delivered.append($0) }
         service.onLog = { logs.append($0) }
 
-        // Disarmed requests must be ignored.
-        service.requestFixWindow()
+        func makeFix(lat: Double, accuracy: Double = 8, age: TimeInterval = 0) -> CLLocation {
+            CLLocation(
+                coordinate: .init(latitude: lat, longitude: 121.45),
+                altitude: 12,
+                horizontalAccuracy: accuracy,
+                verticalAccuracy: 5,
+                timestamp: currentTime.addingTimeInterval(-age)
+            )
+        }
+
+        // Disarmed requests are ignored.
+        #expect(!service.requestFixForCamera())
         #expect(!service.isArmed && !service.isUpdating)
 
-        // Starting in background opens a demand window, then auto-sleeps when camera is idle.
+        // Foreground start streams continuously.
         service.start()
-        #expect(service.isArmed && service.isUpdating)
-        try await wait { !service.isUpdating }
-        #expect(service.isArmed && !service.isUpdating)
-        #expect(logs.last == "GPS paused (camera idle).")
+        #expect(service.isArmed && service.isUpdating && !service.isAwaitingBackgroundFix)
+        service.handleLocationUpdate(makeFix(lat: 31.20))
+        #expect(delivered.count == 1)
 
-        // Camera geotag request wakes GPS again and extends the window while requests keep arriving.
-        service.requestFixWindow()
-        #expect(service.isUpdating)
-        #expect(logs.last == "GPS resumed (camera request).")
-        try await Task.sleep(for: .milliseconds(45))
-        service.requestFixWindow()
-        try await Task.sleep(for: .milliseconds(45))
-        #expect(service.isUpdating)
-
-        // Once requests stop, it returns to sleep.
-        try await wait { !service.isUpdating }
-        #expect(service.isArmed && !service.isUpdating)
-
-        // Entering foreground wakes GPS and keeps it running without idle sleep.
-        inBackground = false
-        service.handleWillEnterForeground()
-        #expect(service.isUpdating)
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(service.isUpdating)
-
-        // Backgrounding re-arms the idle sleep countdown.
-        inBackground = true
+        // Entering background with a fresh fix immediately puts GPS to sleep (0s wait).
+        systemReportsBackground = true
         service.handleDidEnterBackground()
+        #expect(service.isArmed && !service.isUpdating && !service.isAwaitingBackgroundFix)
+        #expect(logs.last == "GPS paused (background idle).")
+
+        // Camera polls at +10s and +20s: answered from fresh cache without waking GPS!
+        currentTime = currentTime.addingTimeInterval(10)
+        #expect(service.requestFixForCamera())
+        #expect(!service.isUpdating)
+        currentTime = currentTime.addingTimeInterval(10)
+        #expect(service.requestFixForCamera())
+        #expect(!service.isUpdating)
+
+        // Camera polls at +30s: cache expired (>= 25s), wakes GPS for one-shot fix.
+        currentTime = currentTime.addingTimeInterval(10)
+        #expect(!service.requestFixForCamera())
+        #expect(service.isUpdating && service.isAwaitingBackgroundFix)
+        #expect(logs.last == "GPS resumed (camera request).")
+
+        // Stale system-cached callback (>= 25s old) must be ignored during acquisition.
+        service.handleLocationUpdate(makeFix(lat: 31.20, age: 26))
+        #expect(service.isUpdating && delivered.count == 1)
+
+        // Fresh tight fix delivers and immediately turns GPS back off.
+        service.handleLocationUpdate(makeFix(lat: 31.21, accuracy: 10, age: 0))
+        #expect(delivered.count == 2)
+        #expect(delivered.last?.coordinate.latitude == 31.21)
+        #expect(service.isArmed && !service.isUpdating && !service.isAwaitingBackgroundFix)
+        #expect(logs.last == "GPS paused (fix delivered).")
+
+        // Coarse fix waits briefly for refinement, then delivers candidate and sleeps.
+        currentTime = currentTime.addingTimeInterval(30)
+        #expect(!service.requestFixForCamera())
+        #expect(service.isUpdating)
+        service.handleLocationUpdate(makeFix(lat: 31.22, accuracy: 150, age: 0))
+        #expect(service.isUpdating && delivered.count == 2)
         try await wait { !service.isUpdating }
-        #expect(service.isArmed && !service.isUpdating)
+        #expect(delivered.count == 3)
+        #expect(delivered.last?.coordinate.latitude == 31.22)
+        #expect(logs.last == "GPS paused (fix delivered).")
+
+        // No-fix acquisition times out cleanly so GPS never gets stuck on in background.
+        currentTime = currentTime.addingTimeInterval(30)
+        #expect(!service.requestFixForCamera())
+        #expect(service.isUpdating)
+        try await wait { !service.isUpdating }
+        #expect(service.isArmed && !service.isUpdating && !service.isAwaitingBackgroundFix)
+        #expect(logs.last == "GPS paused (no fix).")
+
+        // Returning to foreground while UIKit still reports `.background` must wake GPS
+        // and stay in foreground mode (no background sleep).
+        service.handleWillEnterForeground()
+        #expect(service.isUpdating && !service.isAwaitingBackgroundFix)
+        systemReportsBackground = false
+        service.handleDidBecomeActive()
+        #expect(service.isUpdating && !service.isAwaitingBackgroundFix)
 
         // Stopping disarms completely.
         service.stop()
         #expect(!service.isArmed && !service.isUpdating)
-        service.requestFixWindow()
+        #expect(!service.requestFixForCamera())
         #expect(!service.isUpdating)
+    }
+
+    @Test func locationStartsWhenAuthorizationGrantedAfterCameraConnects() {
+        let service = LocationService(
+            isInBackground: { false },
+            initialAuthorization: .notDetermined
+        )
+        service.start()
+        #expect(service.isArmed && !service.isUpdating)
+
+        service.handleAuthorizationChange(.authorizedAlways)
+        #expect(service.isArmed && service.isUpdating)
+
+        service.handleAuthorizationChange(.denied)
+        #expect(service.isArmed && !service.isUpdating && service.location == nil)
     }
 }
 
