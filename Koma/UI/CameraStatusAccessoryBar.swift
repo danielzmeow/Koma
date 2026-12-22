@@ -45,12 +45,8 @@ struct CameraStatusAccessoryBar: View {
             return String(localized: "Joining \(ssid)…")
         case .connectingPTP:
             return String(localized: "Opening Gallery…")
-        case .connected(let camName, let count, let battery):
+        case .connected(let camName, let count):
             let clean = CameraAssetCatalog.modelTitle(forCameraNamed: camName)
-            if let battery, battery <= 100 {
-                let pct = (Double(battery) / 100.0).formatted(.percent.precision(.fractionLength(0)))
-                return "\(clean) · \(count) · \(pct)"
-            }
             return String(localized: "\(clean) · \(count) items")
         case .failed:
             return String(localized: "\(modelTitle) · Retry")
@@ -58,6 +54,9 @@ struct CameraStatusAccessoryBar: View {
             guard paired != nil else { return String(localized: "No Camera Paired") }
             switch bleState {
             case .ready:
+                if selection != .transfer, !model.camera.geotagAvailable, !model.isDemoMode {
+                    return String(localized: "GPS unavailable")
+                }
                 return selection == .transfer
                     ? String(localized: "\(modelTitle) · Wi-Fi Ready")
                     : "\(modelTitle) · \(model.gpsQuality().label)"
@@ -99,12 +98,14 @@ struct CameraStatusAccessoryBar: View {
                 return String(localized: "Pair a camera to begin")
             }
             if bleReady {
+                if !model.camera.geotagAvailable, !model.isDemoMode { return paired?.connectionDescription ?? "" }
                 if let place = model.location.placeName, !place.isEmpty {
                     return place
                 }
                 return String(localized: "Sending coordinates to camera")
             }
             if bleState == .disconnected {
+                if let error = model.camera.connectionError { return error }
                 return String(localized: "Will reconnect automatically when in range")
             }
             if bleState == .paused {

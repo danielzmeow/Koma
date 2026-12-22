@@ -2,8 +2,7 @@
 //  CameraScanner.swift
 //  Koma
 //
-//  Parses Fujifilm BLE advertisements into a `DiscoveredCamera`, using
-//  FujiKit's advert parser plus fallback matching for Secure / Basic bodies.
+//  Parses Fujifilm BLE advertisements into a `DiscoveredCamera`, using FujiKit.
 //
 
 import CoreBluetooth
@@ -40,19 +39,26 @@ enum CameraScanner {
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
             ?? peripheral.name ?? "FUJIFILM Camera"
 
-        let variant: CameraVariant = advert.profile == .basic ? .basic : .secure
-        var serial: Data?
-        if variant == .secure, let mfg, mfg.count >= 8 {
-            serial = mfg.subdata(in: 3 ..< 8)
-        }
+        return pairingCandidate(advert, id: peripheral.identifier, name: name, rssi: rssi.intValue)
+    }
 
+    /// Mirror FujiAdvert.allowsPairingAttempt (internal to FujiKit). The file
+    /// service alone and a standby key do not indicate pairing mode.
+    static func pairingCandidate(_ advert: FujiAdvert, id: UUID, name: String, rssi: Int) -> DiscoveredCamera? {
+        let variant: CameraVariant
+        switch advert.kind {
+        case .securePairing, .reconnect:
+            variant = .secure
+        case .basicPairing where advert.token?.count == 4:
+            variant = .basic
+        default:
+            return nil
+        }
         return DiscoveredCamera(
-            id: peripheral.identifier,
-            name: name,
-            fujifilmVariant: variant,
-            token: advert.token,
-            serial: serial,
-            rssi: rssi.intValue
+            id: id, name: name, fujifilmVariant: variant,
+            token: variant == .basic ? advert.token : nil,
+            serial: variant == .secure && !advert.tag.isEmpty ? Data(advert.tag.utf8) : nil,
+            rssi: rssi
         )
     }
 }

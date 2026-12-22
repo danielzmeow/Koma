@@ -72,6 +72,11 @@ struct HomeView: View {
                         statusAndLinkPill
                     }
                 }
+                if paired != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        homeResumeControl
+                    }
+                }
             }
         }
         .sheet(isPresented: $showingPairing) { PairingView() }
@@ -88,7 +93,27 @@ struct HomeView: View {
         }
     }
 
-    // MARK: Toolbar Status Pill
+    // MARK: Toolbar Status Pill & Resume Control
+
+    @ViewBuilder
+    private var homeResumeControl: some View {
+        if state == .ready && model.isBackgroundActive {
+            Button {
+                model.setBackgroundActive(false)
+            } label: {
+                Label("Pause", systemImage: "pause.fill")
+            }
+        } else {
+            Button {
+                if model.isBackgroundActive {
+                    model.setBackgroundActive(false)
+                }
+                model.setBackgroundActive(true)
+            } label: {
+                Label("Resume", systemImage: "play.fill")
+            }
+        }
+    }
 
     @ViewBuilder
     private var statusAndLinkPill: some View {
@@ -157,7 +182,7 @@ struct HomeView: View {
     private var permissionBanner: AnyView? {
         guard paired != nil,
               state == .ready,
-              !model.isDemoMode,
+              model.camera.geotagAvailable, !model.isDemoMode,
               model.location.authorization != .authorizedAlways else {
             return nil
         }
@@ -202,9 +227,18 @@ struct HomeView: View {
         } else {
             switch state {
             case .ready:
-                liveHeroSquareMapCard
+                if model.camera.geotagAvailable || model.isDemoMode {
+                    liveHeroSquareMapCard
+                } else {
+                    Label("GPS unavailable", systemImage: "location.slash")
+                }
             case .disconnected:
-                standbySquareCard
+                if let message = model.camera.connectionError {
+                    Text(message).font(.footnote).foregroundStyle(Color.komaAlert)
+                    unpairedPanel
+                } else {
+                    standbySquareCard
+                }
             case .searching, .connecting, .handshaking:
                 connectingCard
             case .paused:
@@ -313,6 +347,20 @@ struct HomeView: View {
                     .font(.headline)
                     .foregroundStyle(.primary)
                 Spacer()
+                Button {
+                    if model.isBackgroundActive {
+                        model.setBackgroundActive(false)
+                    }
+                    model.setBackgroundActive(true)
+                } label: {
+                    Label("Resume", systemImage: "play.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.komaPrimaryButtonFg)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(Color.komaPrimaryButtonBg, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
             .padding(18)
             .background(Color.komaWaiting.opacity(0.10), in: RoundedRectangle(cornerRadius: 22, style: .continuous))

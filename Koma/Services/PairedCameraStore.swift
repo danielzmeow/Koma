@@ -64,7 +64,7 @@ enum PairedCameraStore {
         set { defaults.set(newValue, forKey: autoSaveToPhotosKey) }
     }
 
-    // MARK: Experimental: write speed into the geotag pad bytes
+    // MARK: Include speed in FujiKit location fixes
 
     static var writesSpeed: Bool {
         get { defaults.bool(forKey: speedKey) }

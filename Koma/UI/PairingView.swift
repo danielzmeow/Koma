@@ -26,7 +26,18 @@ struct PairingView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 22) {
                         radarHeader
-                        discoveredSection
+                        if let error = model.camera.connectionError {
+                            Text(error).font(.footnote).foregroundStyle(Color.komaAlert)
+                        }
+                        if model.camera.isPairing {
+                            ProgressView("Connecting…")
+                        } else if cameras.isEmpty && model.camera.state == .bluetoothOff {
+                            Text("Turn on Bluetooth in Control Center to connect")
+                        } else if cameras.isEmpty && model.camera.state == .unauthorized {
+                            Text("Allow Bluetooth access for Koma in Settings")
+                        } else {
+                            discoveredSection
+                        }
                         pairingGuideCard
                     }
                     .padding(.horizontal, 20)

@@ -8,7 +8,7 @@
 import SwiftUI
 
 struct ActivityView: View {
-    @EnvironmentObject private var model: AppModel
+    @ObservedObject var logStore: ActivityLogStore
 
     var body: some View {
         ZStack {
@@ -21,7 +21,7 @@ struct ActivityView: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.logLines.isEmpty {
+        if logStore.lines.isEmpty {
             VStack(spacing: 10) {
                 Image(systemName: "dot.radiowaves.up.forward")
                     .font(.largeTitle)
@@ -37,7 +37,7 @@ struct ActivityView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(model.logLines.enumerated().reversed()), id: \.offset) { _, line in
+                    ForEach(Array(logStore.lines.enumerated().reversed()), id: \.offset) { _, line in
                         Text(line)
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.primary.opacity(0.85))

@@ -7,11 +7,8 @@ struct CameraModelStageView: View {
     let state: CameraConnectionState
     let accentTint: Color
 
-    private var battery: Int? {
-        if let percent = model.camera.batteryPercent { return percent }
-        if case let .connected(_, _, value?) = model.transfer.wifiPhase, value <= 100 { return Int(value) }
-        return nil
-    }
+    // Only BLE Battery Level is a percentage. Wi-Fi D242 is a camera-specific step.
+    private var battery: Int? { model.camera.batteryPercent }
 
     var body: some View {
         ZStack {

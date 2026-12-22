@@ -1,147 +1,66 @@
-//
-//  FujifilmDriver.swift
-//  Koma
-//
-//  Fujifilm X / GFX geotag driver. Pull-based: the camera periodically asks for
-//  a coordinate on the geotag-update characteristic and Koma answers immediately.
-//  Handles both Secure (1.30+ bonded) and legacy Basic (4-byte token) handshakes.
-//
-
-import CoreBluetooth
 import CoreLocation
 import Foundation
 import FujiKit
 
+/// Koko geotag delivery policy on the same GATT link as FujiKit registration.
+/// Coalesce fresh fixes during a write and count only acknowledged packets.
 @MainActor
-final class FujifilmDriver: BaseCameraDriver, CameraDriver {
-    private var pendingFix: CLLocation?
+final class FujifilmDriver {
+    private weak var host: DriverHost?
+    private let link: any GATTClient
+    private var pending: Task<Void, Never>?
     private var needsLatestFix = false
-    private var handshakeComplete = false
-    private var variant: CameraVariant { camera.fujifilmVariant }
 
-    // MARK: Handshake
+    init(host: DriverHost, link: any GATTClient) {
+        self.host = host
+        self.link = link
+    }
 
-    func start() {
-        log("Beginning Fujifilm \(variant.rawValue) handshake…")
-        switch variant {
-        case .secure:
-            if characteristic(FujifilmProtocol.Secure.statusCharacteristic) != nil {
-                read(FujifilmProtocol.Secure.statusCharacteristic)
-            } else {
-                log("Status characteristic missing; subscribing directly.")
-                subscribeNotifications()
-            }
-        case .basic:
-            if let token = camera.token,
-               characteristic(FujifilmProtocol.Shared.pairTokenCharacteristic) != nil {
-                write(token, to: FujifilmProtocol.Shared.pairTokenCharacteristic)
-            } else {
-                writeIdentity()
-            }
+    func configureInterval(for variant: CameraVariant) async {
+        guard variant == .secure, await link.has(FujiBLE.geotagInterval) else { return }
+        do {
+            try await link.write(FujiBLE.geotagInterval, FujifilmProtocol.geotagInterval)
+        } catch {
+            host?.driverLog("Using camera's default geotag interval: \(error)")
         }
     }
 
-    func didUpdateValue(for uuid: CBUUID, bytes: [UInt8]) {
-        switch uuid {
-        case FujifilmProtocol.Secure.statusCharacteristic:
-            handleStatusRead(bytes)
-        case FujifilmProtocol.Shared.geotagUpdate:
-            if bytes.starts(with: FujifilmProtocol.Signal.geotagRequested) {
-                if handshakeComplete { pushGeotag() } else { markReady() }
-            }
-        case FujifilmProtocol.Shared.notify1:
-            if bytes.starts(with: FujifilmProtocol.Signal.configured) {
-                log("Camera reports configured.")
-            }
-        default:
-            break
-        }
+    func stop() {
+        pending?.cancel()
+        host = nil
     }
-
-    func didWriteValue(for uuid: CBUUID, error: Error?) {
-        if uuid == FujifilmProtocol.Shared.geotagCharacteristic {
-            let fix = pendingFix
-            pendingFix = nil
-            if error == nil, let fix { host.driverDidSendGeotag(fix.coordinate) }
-            if needsLatestFix {
-                needsLatestFix = false
-                pushGeotag()
-            }
-            return
-        }
-        guard error == nil else { return }
-        switch uuid {
-        case FujifilmProtocol.Secure.statusCharacteristic,
-             FujifilmProtocol.Shared.pairTokenCharacteristic:
-            writeIdentity()
-        case FujifilmProtocol.Shared.identityCharacteristic:
-            subscribeNotifications()
-        default:
-            break
-        }
-    }
-
-    func didUpdateNotificationState(for uuid: CBUUID, error: Error?) {
-        guard uuid == FujifilmProtocol.Shared.geotagUpdate else { return }
-        if variant == .secure,
-           characteristic(FujifilmProtocol.Secure.geotagSyncIntervalCharacteristic) != nil {
-            write(FujifilmProtocol.geotagSyncIntervalPayload,
-                  to: FujifilmProtocol.Secure.geotagSyncIntervalCharacteristic)
-        }
-        markReady()
-    }
-
-    // MARK: Geotag delivery
 
     func pushGeotag() {
-        guard handshakeComplete,
-              characteristic(FujifilmProtocol.Shared.geotagCharacteristic) != nil,
-              peripheral?.state == .connected,
-              let location = host.currentLocation,
-              location.horizontalAccuracy >= 0,
-              abs(location.timestamp.timeIntervalSinceNow) < 30 else { return }
-        guard pendingFix == nil else {
+        guard pending == nil else {
             needsLatestFix = true
             return
         }
-        pendingFix = location
-        let speed = host.writesSpeed ? max(location.speed, 0) : nil
-        let packet = FujifilmProtocol.geotagPacket(
-            latitude: location.coordinate.latitude,
-            longitude: location.coordinate.longitude,
-            altitude: location.altitude,
-            date: Date(),
-            speed: speed
-        )
-        write(packet, to: FujifilmProtocol.Shared.geotagCharacteristic)
-    }
+        guard let host, let location = host.currentLocation,
+              let packet = Self.packet(for: location, writesSpeed: host.writesSpeed) else { return }
 
-    // MARK: Steps
-
-    private func handleStatusRead(_ bytes: [UInt8]) {
-        guard bytes.count >= 3 else { subscribeNotifications(); return }
-        let ack = Data([bytes[0], bytes[1], bytes[2], 0x20])
-        write(ack, to: FujifilmProtocol.Secure.statusCharacteristic)
-    }
-
-    private func writeIdentity() {
-        guard characteristic(FujifilmProtocol.Shared.identityCharacteristic) != nil else {
-            subscribeNotifications()
-            return
+        pending = Task { [weak self, link] in
+            do {
+                try await link.write(FujiBLE.locationFix, packet)
+                self?.host?.driverDidSendGeotag(location.coordinate)
+            } catch {
+                self?.host?.driverLog("Geotag write failed: \(error)")
+            }
+            guard let self else { return }
+            self.pending = nil
+            if self.needsLatestFix {
+                self.needsLatestFix = false
+                self.pushGeotag()
+            }
         }
-        // Use FujiKit's NUL-terminated UTF-8 encoder (max 30 bytes) so BLE and PTP/IP names match.
-        write(FujiBLE.encodeClientName(host.identityName), to: FujifilmProtocol.Shared.identityCharacteristic)
     }
 
-    private func subscribeNotifications() {
-        subscribe(FujifilmProtocol.Shared.indicator1)
-        subscribe(FujifilmProtocol.Shared.notify1)
-        subscribe(FujifilmProtocol.Shared.geotagUpdate)
-    }
-
-    private func markReady() {
-        guard !handshakeComplete else { return }
-        handshakeComplete = true
-        host.driverDidBecomeReady()
+    static func packet(for fix: CLLocation, writesSpeed: Bool, now: Date = .now) -> Data? {
+        guard fix.horizontalAccuracy >= 0, abs(fix.timestamp.timeIntervalSince(now)) < 30,
+              CLLocationCoordinate2DIsValid(fix.coordinate),
+              Int32(exactly: fix.altitude.rounded()) != nil else { return nil }
+        let speed = writesSpeed && fix.speed > 0 ? fix.speed : 0
+        guard Int32(exactly: (speed * 100).rounded()) != nil else { return nil }
+        return FujiBLE.encodeLocation(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
+                                      altitude: fix.altitude, speed: speed, time: fix.timestamp)
     }
 }

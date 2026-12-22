@@ -103,12 +103,10 @@ struct SettingsView: View {
                     }
 
                     NavigationLink {
-                        ActivityView()
+                        ActivityView(logStore: model.activityLog)
                     } label: {
                         LabeledContent {
-                            Text("\(model.logLines.count)")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                            ActivityLogCountText(logStore: model.activityLog)
                         } label: {
                             SettingsRowLabel(title: "Activity Log", icon: "list.bullet.rectangle.portrait.fill", color: .orange)
                         }
@@ -340,6 +338,16 @@ struct SettingsView: View {
 }
 
 // MARK: - Settings Row Components
+
+private struct ActivityLogCountText: View {
+    @ObservedObject var logStore: ActivityLogStore
+
+    var body: some View {
+        Text("\(logStore.lines.count)")
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+    }
+}
 
 private struct SettingsIconBadge: View {
     let icon: String

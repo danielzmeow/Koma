@@ -625,7 +625,7 @@ final class CameraStudioService: ObservableObject {
 
     // MARK: - 4. BLE Settings Backup & .dat Inspector (over Koma's shared BLE link)
 
-    func backupSettingsOverBLE(using gatt: any GATTClient, cameraName: String) {
+    func backupSettingsOverBLE(using camera: RegisteredCamera?, cameraName: String) {
         guard !isBackingUpBLE else { return }
         isBackingUpBLE = true
         bleBackupBytes = 0
@@ -636,20 +636,16 @@ final class CameraStudioService: ObservableObject {
             guard let self else { return }
             defer { self.isBackingUpBLE = false }
             do {
-                let backup = try await FujiBLEFlows.backupSettings(
-                    gatt,
-                    log: { msg in
-                        Task { @MainActor [weak self] in self?.log("BLE Backup: \(msg)") }
-                    },
-                    progress: { bytes in
-                        Task { @MainActor [weak self] in
-                            self?.bleBackupBytes = bytes
-                            self?.bleBackupStatus = String(localized: "Downloading settings… \(bytes / 1024) KB")
-                        }
+                guard let camera else { throw FujiBLEError.notPaired }
+                let backup = try await camera.backup { bytes in
+                    Task { @MainActor in
+                        guard self.isBackingUpBLE, bytes > self.bleBackupBytes else { return }
+                        self.bleBackupBytes = bytes
+                        self.bleBackupStatus = String(localized: "Downloading settings… \(bytes / 1024) KB")
                     }
-                )
+                }
                 try FileManager.default.createDirectory(at: Self.backupsDir, withIntermediateDirectories: true)
-                let slug = cameraName.replacingOccurrences(of: " ", with: "-")
+                let slug = cameraName.replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "/", with: "-")
                 let fileName = "\(slug)-\(SlotBackup.fileStamp()).dat"
                 let url = Self.backupsDir.appendingPathComponent(fileName)
                 try backup.data.write(to: url, options: .atomic)

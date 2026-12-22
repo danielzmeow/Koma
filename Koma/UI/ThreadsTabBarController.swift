@@ -31,7 +31,7 @@ struct NativeTabContainer<
         let controller = UITabBarController()
         controller.delegate = context.coordinator
 
-        let cameraVC = UIHostingController(rootView: AnyView(cameraView))
+        let cameraVC = UIHostingController(rootView: cameraView)
         cameraVC.tabBarItem = makeIconOnlyItem(
             outline: KomaTabIcons.cameraOutline,
             filled: KomaTabIcons.cameraFill,
@@ -39,7 +39,7 @@ struct NativeTabContainer<
             tag: 0
         )
 
-        let transferVC = UIHostingController(rootView: AnyView(transferView))
+        let transferVC = UIHostingController(rootView: transferView)
         transferVC.tabBarItem = makeIconOnlyItem(
             outline: KomaTabIcons.transferOutline,
             filled: KomaTabIcons.transferFill,
@@ -47,7 +47,7 @@ struct NativeTabContainer<
             tag: 1
         )
 
-        let studioVC = UIHostingController(rootView: AnyView(studioView))
+        let studioVC = UIHostingController(rootView: studioView)
         studioVC.tabBarItem = makeIconOnlyItem(
             outline: KomaTabIcons.studioOutline,
             filled: KomaTabIcons.studioFill,
@@ -55,7 +55,7 @@ struct NativeTabContainer<
             tag: 2
         )
 
-        let settingsVC = UIHostingController(rootView: AnyView(settingsView))
+        let settingsVC = UIHostingController(rootView: settingsView)
         settingsVC.tabBarItem = makeIconOnlyItem(
             outline: KomaTabIcons.settingsOutline,
             filled: KomaTabIcons.settingsFill,
@@ -86,13 +86,9 @@ struct NativeTabContainer<
     func updateUIViewController(_ controller: UITabBarController, context: Context) {
         context.coordinator.selection = $selection
 
-        if let vcs = controller.viewControllers as? [UIHostingController<AnyView>], vcs.count == 4 {
-            vcs[0].rootView = AnyView(cameraView)
-            vcs[1].rootView = AnyView(transferView)
-            vcs[2].rootView = AnyView(studioView)
-            vcs[3].rootView = AnyView(settingsView)
-        }
-
+        // Never reassign UIHostingController.rootView here: each tab hosts its own
+        // SwiftUI root and observes its models/bindings directly. Replacing rootView
+        // forces UIKit hosting layout passes that interrupt animations and menus.
         let targetIndex = index(for: selection)
         if controller.selectedIndex != targetIndex {
             controller.selectedIndex = targetIndex

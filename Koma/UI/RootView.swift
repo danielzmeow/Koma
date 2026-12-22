@@ -13,7 +13,10 @@ enum KomaTab: Hashable {
 }
 
 struct RootView: View {
-    @EnvironmentObject private var model: AppModel
+    // Hold a plain reference so AppModel broadcasts never re-evaluate the root
+    // UIViewControllerRepresentable tab scaffold; each tab and the accessory bar
+    // observe only the state they need.
+    private let model = AppModel.shared
     @State private var selection: KomaTab = .camera
     @State private var showingPairingSheet = false
     @State private var showingManualWifiSheet = false
@@ -23,10 +26,10 @@ struct RootView: View {
     var body: some View {
         NativeTabContainer(
             selection: $selection,
-            cameraView: HomeView(selection: $selection),
-            transferView: TransferView(),
-            studioView: StudioView(),
-            settingsView: SettingsView(),
+            cameraView: HomeView(selection: $selection).environmentObject(model),
+            transferView: TransferView(transfer: model.transfer, camera: model.camera).environmentObject(model),
+            studioView: StudioView().environmentObject(model),
+            settingsView: SettingsView().environmentObject(model),
             accessoryView: CameraStatusAccessoryBar(
                 selection: $selection,
                 onOpenManualWifi: { showingManualWifiSheet = true },

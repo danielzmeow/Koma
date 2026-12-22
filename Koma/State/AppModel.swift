@@ -9,6 +9,28 @@
 import Combine
 import CoreLocation
 import Foundation
+import FujiKit
+
+@MainActor
+final class ActivityLogStore: ObservableObject {
+    @Published private(set) var lines: [String] = []
+
+    func append(_ line: String) {
+        let stamp = Self.timeFormatter.string(from: Date())
+        lines.append("[\(stamp)] \(line)")
+        if lines.count > 300 { lines.removeFirst(lines.count - 300) }
+    }
+
+    func replace(with newLines: [String]) {
+        lines = newLines
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+}
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -18,10 +40,9 @@ final class AppModel: ObservableObject {
     let location = LocationService()
     let transfer = PhotoTransferService()
     let studio = CameraStudioService()
+    let activityLog = ActivityLogStore()
     private let liveActivity = LiveActivityController()
 
-    /// Rolling in-memory log for the Activity log view.
-    @Published private(set) var logLines: [String] = []
     @Published private(set) var isDemoMode: Bool = UserDefaults.standard.bool(forKey: AppModel.demoModeKey)
 
     private static let demoModeKey = "koma.demoMode"
@@ -52,6 +73,7 @@ final class AppModel: ObservableObject {
         guard !booted else { return }
         booted = true
 
+        camera.onPaired = { [weak self] in self?.startLiveActivityIfPaired() }
         camera.locationProvider = { [weak self] in self?.location.location }
         camera.onLog = { [weak self] line in self?.appendLog(line) }
         transfer.onLog = { [weak self] line in self?.appendLog(line) }
@@ -70,8 +92,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.refreshLiveActivity() }
             .store(in: &cancellables)
 
-        camera.$state
-            .map { $0 == .ready }
+        camera.$geotagAvailable
             .removeDuplicates()
             .sink { [weak self] isConnected in
                 guard let self, !self.isDemoMode else { return }
@@ -93,6 +114,7 @@ final class AppModel: ObservableObject {
 
     var isBackgroundActive: Bool { camera.isActive }
     func setBackgroundActive(_ active: Bool, keepLiveActivityWhenPaused: Bool = false) {
+        if !active, transfer.wifiPhase == .wakingBLE { transfer.disconnectWifi() }
         camera.setActive(active)
         if active {
             startLiveActivityIfPaired()
@@ -117,11 +139,13 @@ final class AppModel: ObservableObject {
     func endPairing() { camera.stopPairingScan() }
 
     func pair(with discovered: DiscoveredCamera) {
+        transfer.disconnectWifi()
         camera.pair(with: discovered)
-        startLiveActivityIfPaired()
     }
 
     func forgetCamera() {
+        guard !isDemoMode else { return }
+        transfer.disconnectWifi()
         camera.forget()
         liveActivity.end()
     }
@@ -129,17 +153,21 @@ final class AppModel: ObservableObject {
     // MARK: Convenience bridges using Koma's shared BLE GATT link
 
     func startWifiTransfer(skipBLEWake: Bool = false, manualSSID: String? = nil, manualPassword: String = "") {
-        transfer.connectWifi(
-            using: camera.gattClient,
-            skipBLEWake: skipBLEWake,
-            manualSSID: manualSSID,
-            manualPassword: manualPassword
-        )
+        if skipBLEWake {
+            let name = camera.registration?.clientName ?? PairedCameraStore.identityName
+            let ssid = manualSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let credentials = ssid.isEmpty ? nil : CameraWifiCredentials(ssid: ssid, password: manualPassword)
+            transfer.connectWifi(.manual(credentials, clientName: name))
+        } else if let registration = camera.registration {
+            transfer.connectWifi(.bluetooth(registration))
+        } else {
+            transfer.lastError = String(localized: "Bluetooth disconnected")
+        }
     }
 
     func startBLESettingsBackup() {
         let name = camera.reportedModel ?? camera.pairedCamera?.name ?? "FUJIFILM"
-        studio.backupSettingsOverBLE(using: camera.gattClient, cameraName: name)
+        studio.backupSettingsOverBLE(using: camera.registration, cameraName: name)
     }
 
     // MARK: Live Activity
@@ -163,7 +191,7 @@ final class AppModel: ObservableObject {
         liveActivity.start(
             cameraName: paired.displayName,
             modelTitle: CameraAssetCatalog.modelTitle(for: paired),
-            status: Self.activityStatus(for: camera.state),
+            status: activityStatus(for: camera.state),
             latitude: coord?.latitude,
             longitude: coord?.longitude,
             altitude: location.location?.altitude,
@@ -179,7 +207,7 @@ final class AppModel: ObservableObject {
         liveActivity.adoptIfRunning(
             cameraName: paired.displayName,
             modelTitle: CameraAssetCatalog.modelTitle(for: paired),
-            status: Self.activityStatus(for: camera.state),
+            status: activityStatus(for: camera.state),
             latitude: coord?.latitude,
             longitude: coord?.longitude,
             altitude: location.location?.altitude,
@@ -196,7 +224,7 @@ final class AppModel: ObservableObject {
         liveActivity.update(
             cameraName: paired.displayName,
             modelTitle: CameraAssetCatalog.modelTitle(for: paired),
-            status: Self.activityStatus(for: camera.state),
+            status: activityStatus(for: camera.state),
             latitude: coord?.latitude,
             longitude: coord?.longitude,
             altitude: location.location?.altitude,
@@ -221,9 +249,9 @@ final class AppModel: ObservableObject {
         return acc
     }
 
-    private static func activityStatus(for state: CameraConnectionState) -> GeotagActivityStatus {
+    private func activityStatus(for state: CameraConnectionState) -> GeotagActivityStatus {
         switch state {
-        case .ready: return .ready
+        case .ready: return camera.geotagAvailable || isDemoMode ? .ready : .paused
         case .searching: return .searching
         case .connecting, .handshaking: return .connecting
         case .disconnected: return .disconnected
@@ -235,16 +263,8 @@ final class AppModel: ObservableObject {
     }
 
     private func appendLog(_ line: String) {
-        let stamp = Self.timeFormatter.string(from: Date())
-        logLines.append("[\(stamp)] \(line)")
-        if logLines.count > 300 { logLines.removeFirst(logLines.count - 300) }
+        activityLog.append(line)
     }
-
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
     // MARK: Demo Mode
 
     private static let demoCamera = PairedCamera(
@@ -261,6 +281,7 @@ final class AppModel: ObservableObject {
     }
 
     private func applyDemoMode(_ enabled: Bool) {
+        transfer.disconnectWifi()
         if enabled {
             location.stop()
             let coord = CLLocationCoordinate2D(latitude: 31.205830, longitude: 121.446120)
@@ -286,12 +307,12 @@ final class AppModel: ObservableObject {
             )
             transfer.loadSampleFrames()
             studio.connectDemoSlots()
-            logLines = [
+            activityLog.replace(with: [
                 "[Demo] Connected to FUJIFILM X-E5 (Secure)",
                 "[Demo] Handshake complete · Geotag interval 10s",
                 "[Demo] Sent GPS 31.205830, 121.446120 (alt 14m)",
                 "[Demo] Loaded 6 sample frames & C1–C7 demo slots",
-            ]
+            ])
         } else {
             location.stop()
             location.applyDemoLocation(nil, placeName: nil)
@@ -306,7 +327,7 @@ final class AppModel: ObservableObject {
             )
             transfer.clearSampleFrames()
             Task { await studio.disconnectUSBRecipes() }
-            logLines = []
+            activityLog.replace(with: [])
             camera.bootstrap()
             syncLiveActivityOnLaunch()
         }

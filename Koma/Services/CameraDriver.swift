@@ -1,68 +1,63 @@
-//
-//  CameraDriver.swift
-//  Koma
-//
-//  Fujifilm BLE handshake and geotagging driver interface.
-//  `GeotagCameraService` owns the single CoreBluetooth central, state restoration,
-//  and GATTClient bridge for FujiKit flows; `FujifilmDriver` drives the Secure/Basic
-//  registration handshake and pull-based EXIF coordinate delivery.
-//
-
-import CoreBluetooth
 import CoreLocation
 import Foundation
+import FujiKit
 
-/// Services the central exposes to `FujifilmDriver` during a connection.
+/// Koko's driver boundary. Only the central owns CoreBluetooth objects.
 @MainActor
 protocol DriverHost: AnyObject {
-    var peripheral: CBPeripheral? { get }
     var currentLocation: CLLocation? { get }
     var writesSpeed: Bool { get }
-    var identityName: String { get }
-
-    func characteristic(_ uuid: CBUUID) -> CBCharacteristic?
-    func driverDidBecomeReady()
     func driverDidSendGeotag(_ coordinate: CLLocationCoordinate2D)
     func driverLog(_ message: String)
 }
 
+/// One successful registration, never rebound to a new peripheral. Gallery and
+/// Studio get only these two operations, not raw write access or another central.
 @MainActor
-protocol CameraDriver: AnyObject {
-    func start()
-    func pushGeotag()
-    func didUpdateValue(for uuid: CBUUID, bytes: [UInt8])
-    func didWriteValue(for uuid: CBUUID, error: Error?)
-    func didUpdateNotificationState(for uuid: CBUUID, error: Error?)
-}
+final class RegisteredCamera {
+    let clientName: String
+    let variant: CameraVariant
+    let supportsGeotag: Bool
+    private let gatt: ReadOnlyGATT
+    private var busy = false
 
-@MainActor
-class BaseCameraDriver {
-    unowned let host: DriverHost
-    let camera: PairedCamera
-
-    init(host: DriverHost, camera: PairedCamera) {
-        self.host = host
-        self.camera = camera
+    private init(_ gatt: ReadOnlyGATT, registration: FujiBLEFlows.Registration, supportsGeotag: Bool) {
+        self.gatt = gatt
+        clientName = registration.clientName
+        variant = registration.mode == "basic" ? .basic : .secure
+        self.supportsGeotag = supportsGeotag
     }
 
-    var peripheral: CBPeripheral? { host.peripheral }
-
-    func characteristic(_ uuid: CBUUID) -> CBCharacteristic? { host.characteristic(uuid) }
-
-    func write(_ data: Data, to uuid: CBUUID, response: Bool = true) {
-        guard let characteristic = host.characteristic(uuid), let peripheral else { return }
-        peripheral.writeValue(data, for: characteristic, type: response ? .withResponse : .withoutResponse)
+    static func register(_ link: any GATTClient, name: String, token: Data?) async throws -> RegisteredCamera {
+        let guarded = ReadOnlyGATT(link)
+        let registration = try await FujiBLEFlows.register(
+            guarded, clientName: FujifilmProtocol.clientName(name), token: token
+        )
+        try Task.checkCancellation()
+        let hasFix = await link.has(FujiBLE.locationFix)
+        let capacity = await link.maximumWriteLength
+        let canTag = hasFix && registration.subscribed.contains(FujiBLE.locationRequest)
+            && (capacity ?? Int.max) >= 23
+        guard await link.isLinkUp else { throw FujiBLEError.disconnected("during registration") }
+        return RegisteredCamera(guarded, registration: registration, supportsGeotag: canTag)
     }
 
-    func read(_ uuid: CBUUID) {
-        guard let characteristic = host.characteristic(uuid), let peripheral else { return }
-        peripheral.readValue(for: characteristic)
+    func wakeWifi() async throws -> CameraWifiCredentials {
+        try await exclusively { try await FujiWifiWake.run(gatt) }
     }
 
-    func subscribe(_ uuid: CBUUID) {
-        guard let characteristic = host.characteristic(uuid), let peripheral else { return }
-        peripheral.setNotifyValue(true, for: characteristic)
+    func backup(progress: @escaping @Sendable (Int) -> Void) async throws -> FujiBLEFlows.SettingsBackup {
+        try await exclusively { try await FujiBLEFlows.backupSettings(gatt, progress: progress) }
     }
 
-    func log(_ message: String) { host.driverLog(message) }
+    private func exclusively<T>(_ body: () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        guard !busy else { throw FujiBLEError.busy }
+        busy = true
+        defer { busy = false }
+        guard await gatt.isLinkUp else { throw FujiBLEError.disconnected("before request") }
+        let result = try await body()
+        try Task.checkCancellation()
+        return result
+    }
 }

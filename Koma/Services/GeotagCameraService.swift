@@ -7,7 +7,7 @@
 //  pull-based EXIF geotagging via `FujifilmDriver`, AND bridges the live
 //  peripheral as a `FujiKit.GATTClient` so Wi-Fi wakeup (`FujiWifiWake`),
 //  BLE settings backup (`FujiBLEFlows.backupSettings`), and camera identity
-//  queries share the exact same Bluetooth link with zero disconnects.
+//  queries share one connection-scoped adapter.
 //
 
 import Combine
@@ -51,7 +51,6 @@ final class GeotagCameraService: NSObject, ObservableObject {
     @Published private(set) var lastSentCoordinate: CLLocationCoordinate2D?
     @Published private(set) var syncCount = 0
     @Published private(set) var batteryPercent: Int?
-    private let batteryLevel = CBUUID(string: "2A19")
     @Published private(set) var firmwareVersion: String?
     @Published private(set) var reportedModel: String?
     /// Master switch: when false, Koma stands fully down (no BLE, no location).
@@ -62,477 +61,395 @@ final class GeotagCameraService: NSObject, ObservableObject {
     /// Log sink (line-oriented), main actor.
     var onLog: ((String) -> Void)?
 
-    /// Bridge exposing Koma's active BLE connection to FujiKit's BLE flows
-    /// (`FujiWifiWake`, `FujiBLEFlows.backupSettings`, `FujiBLEFlows.identity`).
-    private(set) lazy var gattClient: KomaGATTBridge = KomaGATTBridge(service: self)
-
-    // MARK: CoreBluetooth
+    @Published private(set) var isPairing = false
+    @Published private(set) var connectionError: String?
+    @Published private(set) var geotagAvailable = false
+    private(set) var registration: RegisteredCamera?
+    var onPaired: (() -> Void)?
 
     private static let restoreIdentifier = "net.danielz.Koma.central"
+    private static let batteryLevel = FujiBLE.normalize("2A19")
     private var central: CBCentralManager!
-    private(set) var peripheral: CBPeripheral?
-
-    /// Discovered characteristics keyed by `CBUUID` and lowercase 128-bit UUID string.
-    private var characteristicsByUUID: [CBUUID: CBCharacteristic] = [:]
-    private var characteristicsByNormalized: [String: CBCharacteristic] = [:]
-    private var pendingServiceDiscoveries = 0
-
+    private var peripheral: CBPeripheral?
+    private var candidate: PairedCamera?
+    private var target: PairedCamera? { candidate ?? pairedCamera }
+    private var demo = false
+    private var failedAttempts = 0
+    private var restored: [CBPeripheral] = []
+    private var pendingServices: Set<ObjectIdentifier> = []
+    private var characteristics: [String: CBCharacteristic] = [:]
+    private var bridge: KomaGATTBridge?
     private var driver: FujifilmDriver?
-
-    // MARK: Async GATT bridge state (for FujiKit flows sharing this link)
-
-    private struct ValueWaiter {
-        let id: UUID
-        let continuation: CheckedContinuation<Data?, Never>
-    }
-
-    private var readWaiters: [String: [CheckedContinuation<Data, any Error>]] = [:]
-    private var writeWaiters: [String: [CheckedContinuation<Void, any Error>]] = [:]
-    private var notifyStateWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
-    private var valueWaiters: [String: [ValueWaiter]] = [:]
-    private var bufferedNotifications: [String: [Data]] = [:]
-
-    // MARK: Lifecycle
+    private var handshake: Task<Void, Never>?
+    private var deadline: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
 
     func bootstrap() {
-        guard central == nil else { return }
+        guard central == nil else { connectPairedIfNeeded(); return }
         pairedCamera = PairedCameraStore.load()
-        central = CBCentralManager(
-            delegate: self,
-            queue: nil,
-            options: [
-                CBCentralManagerOptionRestoreIdentifierKey: Self.restoreIdentifier,
-                CBCentralManagerOptionShowPowerAlertKey: true,
-            ]
-        )
+        central = CBCentralManager(delegate: self, queue: nil, options: [
+            CBCentralManagerOptionRestoreIdentifierKey: Self.restoreIdentifier,
+            CBCentralManagerOptionShowPowerAlertKey: true,
+        ])
     }
 
     // MARK: Pairing
 
     func startPairingScan() {
-        #if DEBUG
+        guard !demo, !isPairing else { return }
+        discoveredCameras = []
+        isScanningForPairing = true
+        #if targetEnvironment(simulator) && DEBUG
         if central?.state != .poweredOn {
-            isScanningForPairing = true
             discoveredCameras = Self.debugMockDiscoveredCameras
-            log("[Debug] Populated \(discoveredCameras.count) mock Fujifilm cameras for pairing preview")
             return
         }
         #endif
         guard central?.state == .poweredOn else { return }
-        discoveredCameras = []
-        isScanningForPairing = true
-        log("Scanning for Fujifilm cameras to pair…")
         central.scanForPeripherals(withServices: nil, options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false,
         ])
     }
 
     func stopPairingScan() {
-        guard isScanningForPairing else { return }
-        isScanningForPairing = false
-        if state != .connecting, state != .handshaking, state != .ready {
-            central?.stopScan()
+        if isScanningForPairing {
+            isScanningForPairing = false
+            if central?.state == .poweredOn { central.stopScan() }
         }
+        if isPairing {
+            resetLink("pairing cancelled")
+            candidate = nil
+            isPairing = false
+            state = pairedCamera == nil ? .noCamera : .disconnected
+        }
+        if peripheral == nil, pairedCamera != nil, connectionError == nil { connectPairedIfNeeded() }
     }
 
     func pair(with discovered: DiscoveredCamera) {
-        stopPairingScan()
-        central?.stopScan()
-        #if DEBUG
+        guard !demo, !isPairing, isScanningForPairing else { return }
+        let camera = PairedCamera(
+            identifier: discovered.id, name: discovered.name, fujifilmVariant: discovered.fujifilmVariant,
+            token: discovered.token, serial: discovered.serial
+        )
+        #if targetEnvironment(simulator) && DEBUG
         if central?.state != .poweredOn {
-            let camera = PairedCamera(
-                identifier: discovered.id,
-                name: discovered.name,
-                fujifilmVariant: discovered.fujifilmVariant,
-                token: discovered.token,
-                serial: discovered.serial
-            )
             pairedCamera = camera
             state = .ready
             lastSyncDate = Date()
-            syncCount = max(syncCount, 1)
-            log("[Debug] Paired with mock camera \(camera.displayName)")
+            syncCount = 1
+            onPaired?()
             return
         }
         #endif
-        guard let p = central.retrievePeripherals(withIdentifiers: [discovered.id]).first else {
-            log("Could not retrieve peripheral \(discovered.id)")
+        guard central?.state == .poweredOn,
+              let p = central.retrievePeripherals(withIdentifiers: [discovered.id]).first else {
+            connectionError = FujiBLEError.notFound.description
             return
         }
-        let camera = PairedCamera(
-            identifier: discovered.id,
-            name: discovered.name,
-            fujifilmVariant: discovered.fujifilmVariant,
-            token: discovered.token,
-            serial: discovered.serial
-        )
-        pairedCamera = camera
-        PairedCameraStore.save(camera)
+        isScanningForPairing = false
+        central.stopScan()
+        resetLink("new pairing")
+        failedAttempts = 0
+        candidate = camera
+        isPairing = true
+        connectionError = nil
         connect(to: p)
     }
 
     func forget() {
-        cancelAllGATTWaiters(reason: "camera forgotten")
-        if let peripheral { central?.cancelPeripheralConnection(peripheral) }
-        peripheral = nil
-        characteristicsByUUID = [:]
-        characteristicsByNormalized = [:]
-        driver = nil
+        if demo { return }
+        if central?.state == .poweredOn { central.stopScan() }
+        isScanningForPairing = false
+        resetLink("camera forgotten")
+        candidate = nil
+        isPairing = false
         pairedCamera = nil
-        firmwareVersion = nil
-        reportedModel = nil
+        connectionError = nil
         PairedCameraStore.clear()
         state = .noCamera
         log("Forgot paired camera.")
     }
 
-    // MARK: Auto-connect
-
-    func connectPairedIfNeeded() {
-        guard isActive else { state = pairedCamera == nil ? .noCamera : .paused; return }
-        guard central?.state == .poweredOn else { return }
-        guard let paired = pairedCamera else { state = .noCamera; return }
-
-        if let p = peripheral, p.state == .connected {
-            if driver == nil {
-                log("Resuming \(paired.displayName) — re-discovering services…")
-                p.delegate = self
-                state = .handshaking
-                p.discoverServices(nil)
-            }
-            return
-        }
-
-        guard peripheral == nil || peripheral?.state == .disconnected else { return }
-
-        if let known = central.retrievePeripherals(withIdentifiers: [paired.identifier]).first {
-            log("Auto-connecting to \(paired.displayName)…")
-            connect(to: known)
-        } else {
-            log("Searching for \(paired.displayName)…")
-            state = .searching
-            central.scanForPeripherals(withServices: nil, options: nil)
-        }
-    }
-
     func setActive(_ active: Bool) {
         guard isActive != active else { return }
         isActive = active
+        guard !demo else { state = active ? .ready : .paused; return }
         PairedCameraStore.backgroundActive = active
         if active {
-            log("Koma resumed.")
+            failedAttempts = 0
+            connectionError = nil
             connectPairedIfNeeded()
         } else {
-            log("Koma paused — standing down (no Bluetooth, no location).")
-            cancelAllGATTWaiters(reason: "paused by user")
-            central?.stopScan()
-            if let peripheral { central?.cancelPeripheralConnection(peripheral) }
-            peripheral = nil
-            characteristicsByUUID = [:]
-            characteristicsByNormalized = [:]
-            driver = nil
+            if central?.state == .poweredOn { central.stopScan() }
+            isScanningForPairing = false
+            resetLink("paused")
+            candidate = nil
+            isPairing = false
             state = pairedCamera == nil ? .noCamera : .paused
         }
     }
 
+    // MARK: Single central, one registration per physical connection
+
+    private func resetLink(_ reason: String, disconnect: Bool = true) {
+        retry?.cancel()
+        deadline?.cancel()
+        handshake?.cancel()
+        handshake = nil
+        driver?.stop()
+        driver = nil
+        registration = nil
+        geotagAvailable = false
+        bridge?.invalidate(reason)
+        bridge = nil
+        pendingServices.removeAll()
+        characteristics.removeAll()
+        reportedModel = nil
+        firmwareVersion = nil
+        batteryPercent = nil
+        let previous = peripheral
+        peripheral = nil
+        previous?.delegate = nil
+        if disconnect, central?.state == .poweredOn, let previous {
+            central.cancelPeripheralConnection(previous)
+        }
+    }
+
+    private func owns(_ p: CBPeripheral) -> Bool {
+        !demo && (isActive || isPairing) && peripheral === p && target?.identifier == p.identifier
+    }
+
+    private func connectPairedIfNeeded() {
+        guard !demo, !isScanningForPairing, central?.state == .poweredOn else { return }
+        guard let target else { state = .noCamera; return }
+        guard isActive || isPairing else { state = .paused; return }
+        if let p = peripheral {
+            if p.state == .connected, state != .handshaking, state != .ready { discover(p) }
+            if p.state != .disconnected { return }
+            resetLink("disconnected", disconnect: false)
+        }
+        if let known = central.retrievePeripherals(withIdentifiers: [target.identifier]).first {
+            connect(to: known)
+        } else {
+            state = .searching
+            if isPairing { armDeadline("finding camera", seconds: 30) }
+            // A background scan needs explicit service filters.
+            let services = [FujiBLE.reconnectAdvert, FujiBLE.securePairService, FujiBLE.securePairingAdvert,
+                            FujiBLE.fileService, FujiBLE.basicPairService]
+            central.scanForPeripherals(withServices: services.map { CBUUID(string: $0) }, options: nil)
+        }
+    }
+
     private func connect(to p: CBPeripheral) {
-        cancelAllGATTWaiters(reason: "reconnecting")
+        retry?.cancel()
         peripheral = p
         p.delegate = self
-        characteristicsByUUID = [:]
-        characteristicsByNormalized = [:]
-        driver = nil
         state = .connecting
-        central.connect(p, options: [
-            CBConnectPeripheralOptionNotifyOnDisconnectionKey: true,
-        ])
+        // Koko keeps an unbounded pending background connection for a saved
+        // camera. A user-initiated pairing attempt must be cancellable and finite.
+        if isPairing { armDeadline("connecting for pairing", seconds: 45) }
+        central.connect(p, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
     }
 
-    // MARK: Geotag trigger
-
-    func locationUpdated() {
-        guard state == .ready else { return }
-        driver?.pushGeotag()
-    }
-
-    // MARK: GATTClient operations (used by KomaGATTBridge)
-
-    var isLinkUpForGATT: Bool {
-        peripheral?.state == .connected && state == .ready
-    }
-
-    var maximumWriteLengthForGATT: Int? {
-        peripheral?.maximumWriteValueLength(for: .withResponse)
-    }
-
-    func gattHas(_ uuidString: String) -> Bool {
-        characteristicsByNormalized[FujiBLE.normalize(uuidString)] != nil
-    }
-
-    func gattRead(_ uuidString: String) async throws -> Data {
-        let key = FujiBLE.normalize(uuidString)
-        guard let peripheral, peripheral.state == .connected else {
-            throw FujiBLEError.disconnected("no active Bluetooth link")
-        }
-        guard let char = characteristicsByNormalized[key] else {
-            throw FujiBLEError.missingCharacteristic(uuidString)
-        }
-        return try await withCheckedThrowingContinuation { cont in
-            readWaiters[key, default: []].append(cont)
-            peripheral.readValue(for: char)
+    private func armDeadline(_ step: String, seconds: Int) {
+        deadline?.cancel()
+        deadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            self?.failed(FujiBLEError.timeout(step))
         }
     }
 
-    func gattWrite(_ uuidString: String, value: Data, withResponse: Bool) async throws {
-        let key = FujiBLE.normalize(uuidString)
-        guard let peripheral, peripheral.state == .connected else {
-            throw FujiBLEError.disconnected("no active Bluetooth link")
+    private func discover(_ p: CBPeripheral) {
+        guard owns(p), state != .handshaking, state != .ready else { return }
+        state = .handshaking
+        armDeadline("discovering camera services", seconds: 30)
+        p.discoverServices(nil)
+    }
+
+    private func failed(_ error: Error, dropped: Bool = false) {
+        let stale = FujiBLEFlows.isStaleBond(error)
+        let reason: Error = stale ? FujiBLEError.staleBond(target?.name ?? "camera") : error
+        log("Bluetooth: \(reason)")
+        failedAttempts += 1
+        let action = Self.recovery(after: reason, state: state, dropped: dropped,
+                                   pairing: isPairing, attempts: failedAttempts)
+        resetLink("connection ended", disconnect: !dropped)
+        state = .disconnected
+        switch action {
+        case .reconnect:
+            // Submit the durable connection while iOS is still delivering the
+            // background disconnect event. A delayed Task may be suspended.
+            connectPairedIfNeeded()
+        case .retry:
+            retry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                self?.connectPairedIfNeeded()
+            }
+        case .stop:
+            connectionError = String(describing: reason)
+            if isPairing {
+                candidate = nil
+                isPairing = false
+                state = pairedCamera == nil ? .noCamera : .disconnected
+                startPairingScan()
+            }
         }
-        guard let char = characteristicsByNormalized[key] else {
-            throw FujiBLEError.missingCharacteristic(uuidString)
+    }
+
+    enum Recovery { case reconnect, retry, stop }
+
+    static func recovery(after error: Error, state: CameraConnectionState, dropped: Bool,
+                         pairing: Bool, attempts: Int) -> Recovery {
+        guard !(error is CancellationError), !FujiBLEFlows.isStaleBond(error) else { return .stop }
+        if dropped, state == .ready { return .reconnect }
+        // Match FujiKit's three registration attempts, including the expected
+        // disconnect after confirming a secure pairing prompt.
+        if (pairing || state == .handshaking), attempts >= 3 { return .stop }
+        if dropped || FujiBLEFlows.shouldReconnect(after: error, pairingSeen: false) { return .retry }
+        if case FujiBLEError.timeout = error { return .retry }
+        return .stop
+    }
+
+    private func beginHandshake(_ p: CBPeripheral) {
+        guard let camera = target, bridge == nil else { return }
+        deadline?.cancel()
+        let link = KomaGATTBridge(peripheral: p, table: characteristics) { [weak self] key in
+            self?.failed(FujiBLEError.timeout("waiting for \(key)"))
         }
-        if !withResponse {
-            peripheral.writeValue(value, for: char, type: .withoutResponse)
+        bridge = link
+        characteristics.removeAll()
+        handshake = Task { [weak self] in
+            do {
+                let session = try await RegisteredCamera.register(
+                    link, name: PairedCameraStore.identityName, token: camera.token
+                )
+                guard let self, self.bridge === link, !Task.isCancelled else { return }
+                if session.supportsGeotag {
+                    let driver = FujifilmDriver(host: self, link: link)
+                    self.driver = driver
+                    await driver.configureInterval(for: session.variant)
+                }
+                guard self.bridge === link, link.isLinkUp, !Task.isCancelled else { return }
+                self.didRegister(session, camera: camera)
+                let info = await FujiBLEFlows.identity(link)
+                guard self.bridge === link, !Task.isCancelled else { return }
+                self.reportedModel = info["model"]
+                self.firmwareVersion = info["firmware"]
+                if let value = try? await link.read(Self.batteryLevel), self.bridge === link {
+                    self.updateBattery(value)
+                }
+                _ = await link.subscribe(Self.batteryLevel)
+            } catch {
+                guard let self, self.bridge === link, !Task.isCancelled else { return }
+                self.failed(error)
+            }
+        }
+    }
+
+    private func didRegister(_ session: RegisteredCamera, camera: PairedCamera) {
+        var confirmed = camera
+        confirmed.fujifilmVariant = session.variant
+        if session.variant == .secure { confirmed.token = nil }
+        let newlyPaired = isPairing
+        candidate = nil
+        isPairing = false
+        connectionError = nil
+        if confirmed != pairedCamera {
+            PairedCameraStore.save(confirmed)
+            pairedCamera = confirmed
+        }
+        if !isActive {
+            resetLink("paired while paused")
+            state = .paused
             return
         }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-            writeWaiters[key, default: []].append(cont)
-            peripheral.writeValue(value, for: char, type: .withResponse)
-        }
+        failedAttempts = 0
+        registration = session
+        lastSyncDate = nil
+        state = .ready
+        geotagAvailable = session.supportsGeotag
+        log("Registered (\(session.variant.rawValue)), GPS \(session.supportsGeotag ? "available" : "unavailable").")
+        if newlyPaired { onPaired?() }
+        locationUpdated()
     }
 
-    func gattSubscribe(_ uuidString: String) async -> Bool {
-        let key = FujiBLE.normalize(uuidString)
-        guard let peripheral, peripheral.state == .connected,
-              let char = characteristicsByNormalized[key] else {
-            return false
-        }
-        guard char.properties.contains(.notify) || char.properties.contains(.indicate) else {
-            return false
-        }
-        if char.isNotifying { return true }
-        return await withCheckedContinuation { cont in
-            notifyStateWaiters[key, default: []].append(cont)
-            peripheral.setNotifyValue(true, for: char)
-        }
+    private func updateBattery(_ data: Data) {
+        if let percent = data.first, percent <= 100 { batteryPercent = Int(percent) }
     }
 
-    func gattNextValue(_ uuidString: String, timeout: Duration) async -> Data? {
-        let key = FujiBLE.normalize(uuidString)
-        if var queue = bufferedNotifications[key], !queue.isEmpty {
-            let first = queue.removeFirst()
-            bufferedNotifications[key] = queue
-            return first
-        }
-        guard peripheral?.state == .connected else { return nil }
-        let waiterID = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
-                valueWaiters[key, default: []].append(ValueWaiter(id: waiterID, continuation: cont))
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: timeout)
-                    self?.expireValueWaiter(key: key, id: waiterID)
-                }
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.expireValueWaiter(key: key, id: waiterID)
-            }
-        }
+    func locationUpdated() {
+        guard state == .ready, geotagAvailable else { return }
+        driver?.pushGeotag()
     }
-
-    func gattDrain(_ uuidString: String) -> [Data] {
-        let key = FujiBLE.normalize(uuidString)
-        return bufferedNotifications.removeValue(forKey: key) ?? []
-    }
-
-    private func expireValueWaiter(key: String, id: UUID) {
-        guard var list = valueWaiters[key],
-              let idx = list.firstIndex(where: { $0.id == id }) else { return }
-        let waiter = list.remove(at: idx)
-        valueWaiters[key] = list.isEmpty ? nil : list
-        waiter.continuation.resume(returning: nil)
-    }
-
-    private func cancelAllGATTWaiters(reason: String) {
-        let err = FujiBLEError.disconnected(reason)
-        for (_, list) in readWaiters {
-            for cont in list { cont.resume(throwing: err) }
-        }
-        readWaiters.removeAll()
-
-        for (_, list) in writeWaiters {
-            for cont in list { cont.resume(throwing: err) }
-        }
-        writeWaiters.removeAll()
-
-        for (_, list) in notifyStateWaiters {
-            for cont in list { cont.resume(returning: false) }
-        }
-        notifyStateWaiters.removeAll()
-
-        for (_, list) in valueWaiters {
-            for waiter in list { waiter.continuation.resume(returning: nil) }
-        }
-        valueWaiters.removeAll()
-
-        bufferedNotifications.removeAll()
-    }
-
-    // MARK: Helpers
 
     private func log(_ message: String) {
         print("📷 \(message)")
         onLog?(message)
     }
-
-    private func refreshDeviceIdentity() {
-        Task { [weak self] in
-            guard let self else { return }
-            let info = await FujiBLEFlows.identity(self.gattClient)
-            if let model = info["model"], !model.isEmpty {
-                self.reportedModel = model
-            }
-            if let fw = info["firmware"], !fw.isEmpty {
-                self.firmwareVersion = fw
-                self.log("Camera firmware: \(fw)")
-            }
-        }
-    }
 }
-
-// MARK: - FujiKit GATTClient Bridge
-
-/// Bridges Koma's persistent `@MainActor` `GeotagCameraService` into `FujiKit.GATTClient`
-/// so Wi-Fi wakeup, BLE settings backup, and device info queries run over the same BLE link.
-final class KomaGATTBridge: GATTClient, @unchecked Sendable {
-    private weak var service: GeotagCameraService?
-
-    init(service: GeotagCameraService) {
-        self.service = service
-    }
-
-    func has(_ characteristic: String) async -> Bool {
-        await MainActor.run { service?.gattHas(characteristic) ?? false }
-    }
-
-    func read(_ characteristic: String) async throws -> Data {
-        guard let service else { throw FujiBLEError.disconnected("service released") }
-        return try await service.gattRead(characteristic)
-    }
-
-    func write(_ characteristic: String, _ value: Data) async throws {
-        guard let service else { throw FujiBLEError.disconnected("service released") }
-        try await service.gattWrite(characteristic, value: value, withResponse: true)
-    }
-
-    func writeCommand(_ characteristic: String, _ value: Data) async throws {
-        guard let service else { throw FujiBLEError.disconnected("service released") }
-        try await service.gattWrite(characteristic, value: value, withResponse: false)
-    }
-
-    @discardableResult
-    func subscribe(_ characteristic: String) async -> Bool {
-        guard let service else { return false }
-        return await service.gattSubscribe(characteristic)
-    }
-
-    func nextValue(_ characteristic: String, timeout: Duration) async -> Data? {
-        guard let service else { return nil }
-        return await service.gattNextValue(characteristic, timeout: timeout)
-    }
-
-    func drain(_ characteristic: String) async -> [Data] {
-        await MainActor.run { service?.gattDrain(characteristic) ?? [] }
-    }
-
-    var isLinkUp: Bool {
-        get async {
-            await MainActor.run { service?.isLinkUpForGATT ?? false }
-        }
-    }
-
-    var maximumWriteLength: Int? {
-        get async {
-            await MainActor.run { service?.maximumWriteLengthForGATT }
-        }
-    }
-}
-
-// MARK: - DriverHost
 
 extension GeotagCameraService: DriverHost {
     var currentLocation: CLLocation? { locationProvider?() }
     var writesSpeed: Bool { PairedCameraStore.writesSpeed }
-    var identityName: String { PairedCameraStore.identityName }
-
-    func characteristic(_ uuid: CBUUID) -> CBCharacteristic? { characteristicsByUUID[uuid] }
-
-    func driverDidBecomeReady() {
-        guard state != .ready else { return }
-        lastSyncDate = nil
-        state = .ready
-        log("Ready — feeding GPS to \(pairedCamera?.displayName ?? "camera").")
-        driver?.pushGeotag()
-        if let level = characteristicsByUUID[batteryLevel] {
-            if level.properties.contains(.read) { peripheral?.readValue(for: level) }
-            if level.properties.contains(.notify) { peripheral?.setNotifyValue(true, for: level) }
-        }
-        refreshDeviceIdentity()
-    }
 
     func driverDidSendGeotag(_ coordinate: CLLocationCoordinate2D) {
-        guard state == .ready else { return }
+        guard state == .ready, geotagAvailable else { return }
         lastSyncDate = Date()
         lastSentCoordinate = coordinate
         syncCount += 1
-        log(String(format: "→ geotag (%.5f, %.5f)", coordinate.latitude, coordinate.longitude))
+        log("Geotag acknowledged.")
     }
 
     func driverLog(_ message: String) { log(message) }
 }
 
-// MARK: - CBCentralManagerDelegate
-
 extension GeotagCameraService: CBCentralManagerDelegate {
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         MainActor.assumeIsolated {
+            guard !demo else { return }
             switch central.state {
             case .poweredOn:
-                connectPairedIfNeeded()
-            case .poweredOff:
-                cancelAllGATTWaiters(reason: "Bluetooth powered off")
-                state = .bluetoothOff
-            case .unauthorized:
-                state = .unauthorized
+                central.stopScan()
+                failedAttempts = 0
+                connectionError = nil
+                for p in restored {
+                    if isActive, p.identifier == pairedCamera?.identifier, peripheral == nil {
+                        peripheral = p
+                        p.delegate = self
+                        state = .connecting
+                    } else if p !== peripheral {
+                        central.cancelPeripheralConnection(p)
+                    }
+                }
+                restored.removeAll()
+                if isScanningForPairing { startPairingScan() } else { connectPairedIfNeeded() }
+            case .unknown: break
             default:
-                break
+                resetLink("Bluetooth unavailable", disconnect: false)
+                if isPairing {
+                    isPairing = false
+                    candidate = nil
+                    isScanningForPairing = true
+                }
+                discoveredCameras = []
+                state = central.state == .unauthorized ? .unauthorized : .bluetoothOff
             }
         }
     }
 
-    nonisolated func centralManager(
-        _ central: CBCentralManager,
-        willRestoreState dict: [String: Any]
-    ) {
+    nonisolated func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
         MainActor.assumeIsolated {
-            pairedCamera = PairedCameraStore.load()
-            if let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
-               let p = restored.first {
-                log("Restored connection to \(p.name ?? "camera").")
-                peripheral = p
-                p.delegate = self
-            }
+            // CoreBluetooth can deliver restoration before the poweredOn event.
+            restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
         }
     }
 
     nonisolated func centralManager(
-        _ central: CBCentralManager,
-        didDiscover peripheral: CBPeripheral,
-        advertisementData: [String: Any],
-        rssi RSSI: NSNumber
+        _ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+        advertisementData: [String: Any], rssi RSSI: NSNumber
     ) {
         MainActor.assumeIsolated {
+            guard !demo, central.state == .poweredOn else { return }
             if isScanningForPairing {
                 guard let info = CameraScanner.match(advertisementData: advertisementData,
                                                      peripheral: peripheral, rssi: RSSI) else { return }
@@ -540,9 +457,9 @@ extension GeotagCameraService: CBCentralManagerDelegate {
                     discoveredCameras[idx] = info
                 } else {
                     discoveredCameras.append(info)
-                    log("Found \(info.displayName) [\(info.fujifilmVariant.rawValue)]")
                 }
-            } else if isActive, let paired = pairedCamera, peripheral.identifier == paired.identifier {
+            } else if state == .searching, self.peripheral == nil, (isActive || isPairing),
+                      peripheral.identifier == target?.identifier {
                 central.stopScan()
                 connect(to: peripheral)
             }
@@ -551,175 +468,96 @@ extension GeotagCameraService: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         MainActor.assumeIsolated {
-            log("Connected. Discovering services…")
-            state = .handshaking
-            peripheral.discoverServices(nil)
+            guard owns(peripheral) else { central.cancelPeripheralConnection(peripheral); return }
+            discover(peripheral)
         }
     }
 
     nonisolated func centralManager(
-        _ central: CBCentralManager,
-        didFailToConnect peripheral: CBPeripheral,
-        error: Error?
+        _ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?
     ) {
         MainActor.assumeIsolated {
-            log("Failed to connect: \(error?.localizedDescription ?? "unknown")")
-            cancelAllGATTWaiters(reason: "connect failed")
-            state = .disconnected
-            connectPairedIfNeeded()
+            guard owns(peripheral) else { return }
+            failed(error ?? FujiBLEError.disconnected("connect failed"), dropped: true)
         }
     }
 
     nonisolated func centralManager(
-        _ central: CBCentralManager,
-        didDisconnectPeripheral peripheral: CBPeripheral,
-        error: Error?
+        _ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?
     ) {
         MainActor.assumeIsolated {
-            log("Disconnected\(error.map { ": \($0.localizedDescription)" } ?? ".")")
-            cancelAllGATTWaiters(reason: error?.localizedDescription ?? "disconnected")
-            driver = nil
-            characteristicsByUUID = [:]
-            characteristicsByNormalized = [:]
-            guard isActive, pairedCamera != nil else {
-                state = pairedCamera == nil ? .noCamera : .paused
-                return
-            }
-            central.connect(peripheral, options: [
-                CBConnectPeripheralOptionNotifyOnDisconnectionKey: true,
-            ])
-            state = .searching
+            guard owns(peripheral) else { return }
+            failed(error ?? FujiBLEError.disconnected("camera disconnected"), dropped: true)
         }
     }
 }
-
-// MARK: - CBPeripheralDelegate
 
 extension GeotagCameraService: CBPeripheralDelegate {
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        MainActor.assumeIsolated {
+            guard owns(peripheral), peripheral.state == .connected else { return }
+            resetLink("services changed", disconnect: false)
+            self.peripheral = peripheral
+            peripheral.delegate = self
+            state = .connecting
+            discover(peripheral)
+        }
+    }
+
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         MainActor.assumeIsolated {
-            guard let services = peripheral.services else { return }
-            pendingServiceDiscoveries = services.count
-            for service in services {
-                peripheral.discoverCharacteristics(nil, for: service)
+            guard owns(peripheral), state == .handshaking, bridge == nil, pendingServices.isEmpty else { return }
+            guard error == nil, let services = peripheral.services, !services.isEmpty else {
+                failed(error ?? FujiBLEError.unsupported("No camera services found."))
+                return
             }
+            pendingServices = Set(services.map(ObjectIdentifier.init))
+            for service in services { peripheral.discoverCharacteristics(nil, for: service) }
         }
     }
 
     nonisolated func peripheral(
-        _ peripheral: CBPeripheral,
-        didDiscoverCharacteristicsFor service: CBService,
-        error: Error?
+        _ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?
     ) {
         MainActor.assumeIsolated {
+            guard owns(peripheral), pendingServices.remove(ObjectIdentifier(service)) != nil else { return }
+            if let error { failed(error); return }
             for characteristic in service.characteristics ?? [] {
-                characteristicsByUUID[characteristic.uuid] = characteristic
-                characteristicsByNormalized[FujiBLE.normalize(characteristic.uuid.uuidString)] = characteristic
+                characteristics[FujiBLE.normalize(characteristic.uuid.uuidString)] = characteristic
             }
-            pendingServiceDiscoveries -= 1
-            if pendingServiceDiscoveries <= 0 {
-                beginHandshake()
+            if pendingServices.isEmpty { beginHandshake(peripheral) }
+        }
+    }
+
+    nonisolated func peripheral(
+        _ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?
+    ) {
+        MainActor.assumeIsolated {
+            guard owns(peripheral),
+                  let (key, data) = bridge?.didUpdate(characteristic, error: error), state == .ready else { return }
+            if key == Self.batteryLevel { updateBattery(data) }
+            if key == FujiBLE.locationRequest, data.starts(with: FujifilmProtocol.geotagRequested) {
+                locationUpdated()
             }
         }
     }
 
     nonisolated func peripheral(
-        _ peripheral: CBPeripheral,
-        didUpdateValueFor characteristic: CBCharacteristic,
-        error: Error?
+        _ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?
     ) {
         MainActor.assumeIsolated {
-            let key = FujiBLE.normalize(characteristic.uuid.uuidString)
-            let data = characteristic.value ?? Data()
-
-            // 1. Complete any pending async GATT read first.
-            if var waiters = readWaiters[key], !waiters.isEmpty {
-                let first = waiters.removeFirst()
-                readWaiters[key] = waiters.isEmpty ? nil : waiters
-                if let error {
-                    first.resume(throwing: error)
-                } else {
-                    first.resume(returning: data)
-                }
-                return
-            }
-
-            guard error == nil else { return }
-
-            if characteristic.uuid == batteryLevel, state == .ready, self.peripheral === peripheral,
-               let percent = data.first, percent <= 100 {
-                batteryPercent = Int(percent)
-                return
-            }
-
-            // 2. Deliver notification to Koma's Fujifilm geotag driver.
-            driver?.didUpdateValue(for: characteristic.uuid, bytes: [UInt8](data))
-
-            // 3. Deliver to any waiting FujiKit async flow (e.g., AP_STATE / FILE_TRANSACTION_STATE),
-            //    or buffer FIFO for upcoming nextValue() calls.
-            if var waiters = valueWaiters[key], !waiters.isEmpty {
-                let waiter = waiters.removeFirst()
-                valueWaiters[key] = waiters.isEmpty ? nil : waiters
-                waiter.continuation.resume(returning: data)
-            } else {
-                var queue = bufferedNotifications[key] ?? []
-                queue.append(data)
-                if queue.count > 128 { queue.removeFirst(queue.count - 128) }
-                bufferedNotifications[key] = queue
-            }
+            guard owns(peripheral) else { return }
+            bridge?.didWrite(characteristic, error: error)
         }
     }
 
     nonisolated func peripheral(
-        _ peripheral: CBPeripheral,
-        didWriteValueFor characteristic: CBCharacteristic,
-        error: Error?
+        _ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?
     ) {
         MainActor.assumeIsolated {
-            let key = FujiBLE.normalize(characteristic.uuid.uuidString)
-            if var waiters = writeWaiters[key], !waiters.isEmpty {
-                let first = waiters.removeFirst()
-                writeWaiters[key] = waiters.isEmpty ? nil : waiters
-                if let error {
-                    first.resume(throwing: error)
-                } else {
-                    first.resume()
-                }
-                return
-            }
-            if let error {
-                log("Write failed for \(characteristic.uuid): \(error.localizedDescription)")
-            }
-            driver?.didWriteValue(for: characteristic.uuid, error: error)
+            guard owns(peripheral) else { return }
+            bridge?.didSubscribe(characteristic, error: error)
         }
-    }
-
-    nonisolated func peripheral(
-        _ peripheral: CBPeripheral,
-        didUpdateNotificationStateFor characteristic: CBCharacteristic,
-        error: Error?
-    ) {
-        MainActor.assumeIsolated {
-            let key = FujiBLE.normalize(characteristic.uuid.uuidString)
-            if let waiters = notifyStateWaiters[key], !waiters.isEmpty {
-                let ok = error == nil && characteristic.isNotifying
-                for cont in waiters { cont.resume(returning: ok) }
-                notifyStateWaiters[key] = nil
-            }
-            driver?.didUpdateNotificationState(for: characteristic.uuid, error: error)
-        }
-    }
-}
-
-// MARK: - Handshake bootstrap
-
-private extension GeotagCameraService {
-    func beginHandshake() {
-        guard let paired = pairedCamera else { return }
-        let driver = FujifilmDriver(host: self, camera: paired)
-        self.driver = driver
-        log("Starting Fujifilm handshake…")
-        driver.start()
     }
 }
 
@@ -732,6 +570,15 @@ extension GeotagCameraService {
         syncCount: Int,
         isActive: Bool
     ) {
+        demo = state == .ready
+        failedAttempts = 0
+        if central?.state == .poweredOn { central.stopScan() }
+        resetLink("demo mode changed")
+        candidate = nil
+        isPairing = false
+        isScanningForPairing = false
+        discoveredCameras = []
+        connectionError = nil
         self.state = state
         self.pairedCamera = pairedCamera
         self.lastSyncDate = lastSyncDate

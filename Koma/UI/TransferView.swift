@@ -15,7 +15,8 @@ import UniformTypeIdentifiers
 
 struct TransferView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @EnvironmentObject private var model: AppModel
+    @ObservedObject var transfer: PhotoTransferService
+    @ObservedObject var camera: GeotagCameraService
 
     @State private var showingPairingSheet = false
     @State private var showingOptionsSheet = false
@@ -26,10 +27,12 @@ struct TransferView: View {
     @State private var revealWifiPassword = false
     @State private var inspectedPhoto: ImportedPhoto?
     @State private var selectedFilmFilter: String? = nil
-
     @State private var showingCameraGallery = false
+    @State private var activeResultToast: String?
+    @State private var toastDismissTask: Task<Void, Never>?
+    @State private var visibleCameraPrompt: String?
+    @State private var promptDelayTask: Task<Void, Never>?
 
-    private var transfer: PhotoTransferService { model.transfer }
 
     @State private var isSelectingPhotos = false
     @State private var selectedPhotoIDs: Set<String> = []
@@ -44,19 +47,19 @@ struct TransferView: View {
     }
 
     private var canOfferPairing: Bool {
-        model.camera.pairedCamera == nil
+        camera.pairedCamera == nil
             && !transfer.isImporting
             && !transfer.wifiPhase.isBusy
             && !transfer.wifiPhase.isConnected
     }
 
-    private var bleReady: Bool { model.camera.state == .ready }
+    private var bleReady: Bool { camera.state == .ready }
 
     private var cameraDisplayModel: String {
-        if let reported = model.camera.reportedModel, !reported.isEmpty {
+        if let reported = camera.reportedModel, !reported.isEmpty {
             return CameraAssetCatalog.modelTitle(forCameraNamed: reported)
         }
-        if let paired = model.camera.pairedCamera {
+        if let paired = camera.pairedCamera {
             return CameraAssetCatalog.modelTitle(for: paired)
         }
         return "Fujifilm"
@@ -81,23 +84,8 @@ struct TransferView: View {
                         cameraImportEntry
 
                         optionsSummaryRow
-                        if let result = transfer.resultText {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(result).font(.subheadline.monospacedDigit())
-                                if let retry = transfer.retryFailed {
-                                    Button("Retry Failed", action: retry).disabled(transfer.isImporting)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .komaCard(cornerRadius: 16, padding: 14)
-                        }
-
-                        if let creds = transfer.wifiCredentials {
-                            wifiCredentialsBar(creds)
-                        }
-
-                        if let prompt = transfer.cameraPrompt {
-                            promptBanner(prompt)
+                        if transfer.wifiPhase.isBusy, let credentials = transfer.wifiCredentials {
+                            wifiCredentialsBar(credentials)
                         }
 
                         if !transfer.frames.isEmpty {
@@ -117,8 +105,36 @@ struct TransferView: View {
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .overlay(alignment: .top) {
+                VStack(spacing: 8) {
+                    if let prompt = visibleCameraPrompt, !showingCameraGallery {
+                        floatingPromptPill(prompt)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    if let toast = activeResultToast, !showingCameraGallery {
+                        resultToast(toast)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .onTapGesture { dismissResultToast() }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: activeResultToast != nil)
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: visibleCameraPrompt != nil)
+            }
             .onChange(of: transfer.wifiPhase.isConnected) { _, connected in
                 showingCameraGallery = connected
+            }
+            .onChange(of: transfer.cameraPrompt) { _, newPrompt in
+                scheduleCameraPrompt(newPrompt)
+            }
+            .onChange(of: transfer.resultText) { _, newValue in
+                guard let newValue, !newValue.isEmpty else { return }
+                showResultToast(newValue)
+            }
+            .onDisappear {
+                toastDismissTask?.cancel()
+                promptDelayTask?.cancel()
             }
             .onChange(of: transfer.frames.map(\.id)) { _, ids in
                 selectedPhotoIDs.formIntersection(ids)
@@ -271,7 +287,7 @@ struct TransferView: View {
                     showingCameraGallery = true
                 } else if bleReady {
                     transfer.selectedRoute = .wifi
-                    model.startWifiTransfer(skipBLEWake: false)
+                    AppModel.shared.startWifiTransfer(skipBLEWake: false)
                 } else {
                     showingManualWifiSheet = true
                 }
@@ -321,7 +337,7 @@ struct TransferView: View {
                     .font(.subheadline.weight(.semibold))
             }
         }
-        .komaCard(cornerRadius: 18, padding: 14)
+        .komaCard(cornerRadius: 18, padding: 14, bordered: true)
     }
 
     private var cameraImportStatus: String {
@@ -391,7 +407,7 @@ struct TransferView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 36)
-                .komaCard(cornerRadius: 22, padding: 16)
+                .komaCard(cornerRadius: 22, padding: 16, bordered: false)
             } else {
                 let columns = [
                     GridItem(.flexible(), spacing: 11),
@@ -561,7 +577,7 @@ struct TransferView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 34)
-        .komaCard(cornerRadius: 24, padding: 20)
+        .komaCard(cornerRadius: 24, padding: 20, bordered: false)
     }
 
     @ViewBuilder
@@ -582,7 +598,7 @@ struct TransferView: View {
 
         Button {
             transfer.selectedRoute = .photos
-            let modelHint = model.camera.reportedModel ?? model.camera.pairedCamera?.name ?? "X100VI"
+            let modelHint = camera.reportedModel ?? camera.pairedCamera?.name ?? "X100VI"
             transfer.importFromPhotosLibrary(cameraModel: modelHint)
         } label: {
             Label("Photos Library", systemImage: "photo.on.rectangle")
@@ -608,7 +624,7 @@ struct TransferView: View {
     // MARK: - Camera Gallery
 
     private var connectedCameraTitle: String {
-        if case .connected(let name, _, _) = transfer.wifiPhase {
+        if case .connected(let name, _) = transfer.wifiPhase {
             return CameraAssetCatalog.modelTitle(forCameraNamed: name)
         }
         return cameraDisplayModel
@@ -680,7 +696,7 @@ struct TransferView: View {
                 } label: {
                     RemoteThumbCell(
                         item: item,
-                        thumbData: transfer.thumbnails[item.id],
+                        thumbImage: transfer.thumbnailImages[item.id],
                         isSelected: selected
                     )
                     .overlay(alignment: .bottomLeading) {
@@ -766,7 +782,101 @@ struct TransferView: View {
         )
     }
 
-    // MARK: - Contextual Banners
+    // MARK: - Floating Toasts & Debounced Camera Prompt
+
+    private func scheduleCameraPrompt(_ prompt: String?) {
+        promptDelayTask?.cancel()
+        promptDelayTask = nil
+        guard let prompt, !prompt.isEmpty else {
+            withAnimation(.smooth(duration: 0.22)) {
+                visibleCameraPrompt = nil
+            }
+            return
+        }
+        // Only surface camera confirmation prompts if the camera actually waits
+        // for user input (> 1.5s), avoiding 200ms transient flashes during fast handshakes.
+        promptDelayTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if transfer.cameraPrompt == prompt {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        visibleCameraPrompt = prompt
+                    }
+                }
+            }
+        }
+    }
+
+    private func showResultToast(_ message: String) {
+        toastDismissTask?.cancel()
+        let keepLonger = transfer.retryFailed != nil
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            activeResultToast = message
+        }
+        toastDismissTask = Task {
+            try? await Task.sleep(for: .seconds(keepLonger ? 6.0 : 2.8))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { dismissResultToast() }
+        }
+    }
+
+    private func dismissResultToast() {
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        withAnimation(.smooth(duration: 0.24)) {
+            activeResultToast = nil
+        }
+    }
+
+    private func resultToast(_ message: String) -> some View {
+        let hasRetry = transfer.retryFailed != nil
+        return HStack(spacing: 8) {
+            Image(systemName: hasRetry ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(hasRetry ? Color.komaWaiting : Color.komaActive)
+
+            Text(message)
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Color.komaPrimaryButtonFg)
+                .lineLimit(2)
+
+            if let retry = transfer.retryFailed {
+                Button("Retry") {
+                    dismissResultToast()
+                    retry()
+                }
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Color.komaPrimaryButtonBg)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.komaPrimaryButtonFg, in: Capsule())
+                .buttonStyle(.plain)
+                .disabled(transfer.isImporting)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.komaPrimaryButtonBg, in: Capsule())
+        .shadow(color: Color.black.opacity(0.18), radius: 14, y: 6)
+    }
+
+    private func floatingPromptPill(_ text: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "camera.viewfinder")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.komaWaiting)
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 11)
+        .background(Color.komaSurface, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.komaWaiting.opacity(0.4), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
+    }
 
     private func wifiCredentialsBar(_ creds: CameraWifiCredentials) -> some View {
         HStack(spacing: 10) {
@@ -915,6 +1025,14 @@ struct TransferView: View {
     private var manualWifiSheet: some View {
         NavigationStack {
             Form {
+                if let creds = transfer.wifiCredentials {
+                    Section("Last Camera Hotspot") {
+                        wifiCredentialsBar(creds)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowBackground(Color.clear)
+                    }
+                }
+
                 Section("Camera Wi-Fi") {
                     TextField("SSID (optional if joined)", text: $manualSSID)
                         .autocorrectionDisabled()
@@ -926,7 +1044,7 @@ struct TransferView: View {
                     Button("Connect") {
                         showingManualWifiSheet = false
                         transfer.selectedRoute = .wifi
-                        model.startWifiTransfer(
+                        AppModel.shared.startWifiTransfer(
                             skipBLEWake: true,
                             manualSSID: manualSSID.isEmpty ? nil : manualSSID,
                             manualPassword: manualPassword
@@ -1055,10 +1173,6 @@ private struct GalleryFrameCard: View {
                 }
                 .aspectRatio(4 / 3, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.komaHairline, lineWidth: 0.75)
-                )
 
                 if let sim = photo.filmSimulationLabel {
                     let sw = FilmEmulsionStyle.swatch(forLabel: sim)
@@ -1116,14 +1230,14 @@ private struct GalleryFrameCard: View {
 
 private struct RemoteThumbCell: View {
     let item: ImportItem
-    let thumbData: Data?
+    let thumbImage: UIImage?
     let isSelected: Bool
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             GeometryReader { geo in
-                if let thumbData, let image = UIImage(data: thumbData) {
-                    Image(uiImage: image)
+                if let thumbImage {
+                    Image(uiImage: thumbImage)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
@@ -1147,10 +1261,12 @@ private struct RemoteThumbCell: View {
             }
             .aspectRatio(1, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(isSelected ? Color.komaActive : Color.komaHairline, lineWidth: isSelected ? 2 : 0.75)
-            )
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.komaActive, lineWidth: 2)
+                }
+            }
 
             if item.kind == .raw || item.kind == .movie {
                 Text(item.kind == .raw ? "RAF" : "MOV")
@@ -1246,7 +1362,7 @@ struct ImportedPhotoDetailSheet: View {
                                 ])
                             }
                         }
-                        .komaCard(cornerRadius: 20, padding: 14)
+                        .komaCard(cornerRadius: 20, padding: 14, bordered: false)
 
                         if let exif = photo.exif, let fuji = exif.fuji {
                             fujiMakerNoteCard(fuji)
@@ -1276,7 +1392,6 @@ struct ImportedPhotoDetailSheet: View {
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 48)
                                     .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.komaHairline, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1355,6 +1470,6 @@ struct ImportedPhotoDetailSheet: View {
                 }
             }
         }
-        .komaCard(cornerRadius: 20, padding: 14)
+        .komaCard(cornerRadius: 20, padding: 14, bordered: false)
     }
 }
