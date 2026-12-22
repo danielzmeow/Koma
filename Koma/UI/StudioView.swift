@@ -999,7 +999,7 @@ private struct RecipesWorkspaceView: View {
                                 Spacer()
                                 KomaTagPill(text: fields.dynamicRange, color: .secondary, monospaced: true)
                             }
-                            Text(fields.name.isEmpty ? "Unnamed" : fields.name)
+                            Text(fields.name.isEmpty ? String(localized: "Unnamed") : fields.name)
                                 .font(.caption.weight(.bold))
                                 .lineLimit(1)
                             KomaTagPill(text: fields.filmSim, color: sw.color)
