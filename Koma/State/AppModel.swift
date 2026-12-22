@@ -163,6 +163,7 @@ final class AppModel: ObservableObject {
     func forgetCamera() {
         guard !isDemoMode else { return }
         transfer.disconnectWifi()
+        transfer.clearLastWifiCredentials()
         camera.forget()
         liveActivity.end()
     }
@@ -299,6 +300,7 @@ final class AppModel: ObservableObject {
 
     private func applyDemoMode(_ enabled: Bool) {
         transfer.disconnectWifi()
+        transfer.clearLastWifiCredentials()
         if enabled {
             location.stop()
             let coord = CLLocationCoordinate2D(latitude: 31.205830, longitude: 121.446120)

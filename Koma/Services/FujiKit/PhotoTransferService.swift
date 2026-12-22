@@ -126,6 +126,7 @@ final class PhotoTransferService: ObservableObject {
     @Published private(set) var wifiPhase: WifiConnectionPhase = .idle
     @Published private(set) var cameraPrompt: String?
     @Published private(set) var wifiCredentials: CameraWifiCredentials?
+    @Published private(set) var lastWifiCredentials: CameraWifiCredentials?
     @Published var photoSize: PhotoSize = .original
     @Published var includeMovies = false
     @Published var includeRAW = true
@@ -225,9 +226,13 @@ final class PhotoTransferService: ObservableObject {
                     credentials = try await registration.wakeWifi()
                     try Task.checkCancellation()
                     self.wifiCredentials = credentials
+                    self.lastWifiCredentials = credentials
                     name = registration.clientName
                 case .manual(let manual, let clientName):
                     credentials = manual
+                    if let manual {
+                        self.lastWifiCredentials = manual
+                    }
                     name = FujifilmProtocol.clientName(clientName)
                 }
                 if let credentials {
@@ -786,6 +791,16 @@ final class PhotoTransferService: ObservableObject {
     }
 
     // MARK: - Helpers
+
+    var isWifiConnected: Bool { wifi != nil && wifiPhase.isConnected }
+
+    var activeOrLastWifiCredentials: CameraWifiCredentials? {
+        wifiCredentials ?? lastWifiCredentials
+    }
+
+    func clearLastWifiCredentials() {
+        lastWifiCredentials = nil
+    }
 
     private var currentCameraSource: (any PhotoSource)? {
         if let camera = wifi?.camera, wifiPhase.isConnected { return camera }
