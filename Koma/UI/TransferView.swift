@@ -466,7 +466,9 @@ struct TransferView: View {
                                 optionsSpecChip(String(localized: "Auto-Save"))
                             }
                         }
+                        .padding(.horizontal, 2)
                     }
+                    .komaHorizontalScrollFade(edgeFraction: 0.04)
                     .allowsHitTesting(false)
 
                     Image(systemName: "slider.horizontal.3")
@@ -539,8 +541,11 @@ struct TransferView: View {
                     }
                 }
             }
+            .padding(.horizontal, 20)
             .padding(.vertical, 2)
         }
+        .komaHorizontalScrollFade()
+        .padding(.horizontal, -20)
     }
 
     private func filterChip(title: String, stripeColor: Color?, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -1698,36 +1703,51 @@ struct ImportedPhotoDetailSheet: View {
                                         savedBanner = true
                                     }
                                 } label: {
-                                    Label(savedBanner ? String(localized: "Saved") : String(localized: "Save to Photos"), systemImage: savedBanner ? "checkmark" : "square.and.arrow.down")
-                                        .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 48)
-                                        .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                        .foregroundStyle(Color.komaPrimaryButtonFg)
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            ShareLink(item: photo.url) {
-                                Label("Share", systemImage: "square.and.arrow.up")
+                                    Label(
+                                        savedBanner ? String(localized: "Saved") : String(localized: "Save"),
+                                        systemImage: savedBanner ? "checkmark" : "square.and.arrow.down"
+                                    )
                                     .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .padding(.horizontal, 12)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 48)
+                                    .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .foregroundStyle(Color.komaPrimaryButtonFg)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(savedBanner ? String(localized: "Saved") : String(localized: "Save to Photos"))
+                            }
+
+                            Button(role: .destructive) {
+                                Task {
+                                    await model.transfer.deleteImportedPhotos([photo])
+                                    dismiss()
+                                }
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .padding(.horizontal, 12)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 48)
+                                    .background(Color.komaAlert.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .foregroundStyle(Color.komaAlert)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(String(localized: "Delete from Koma"))
+
+                            ShareLink(item: photo.url) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 48, height: 48)
                                     .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                        }
-
-                        Button(role: .destructive) {
-                            Task {
-                                await model.transfer.deleteImportedPhotos([photo])
-                                dismiss()
-                            }
-                        } label: {
-                            Label("Delete from Koma", systemImage: "trash")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                            .accessibilityLabel(String(localized: "Share"))
                         }
                     }
                     .padding(18)

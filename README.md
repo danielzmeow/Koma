@@ -9,3 +9,7 @@ Koma is a minimalist iOS companion app for Fujifilm cameras. It requires iOS 18 
 Koma builds on [Koko](https://github.com/missuo/Koko) for Bluetooth geotagging and Live Activities, and [FujiKit](https://github.com/maam00/fujikit) for camera transfer and Studio features.
 
 See [AGENTS.md](AGENTS.md) for development, architecture and testing.
+
+## Disclaimer
+
+Koma is an independent, unofficial open-source project and is not affiliated with, endorsed by, sponsored by, or associated with FUJIFILM Corporation or any of its subsidiaries. "Fujifilm", camera model names, and film simulation names are trademarks or registered trademarks of FUJIFILM Corporation and are used solely for compatibility and identification purposes.

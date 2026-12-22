@@ -115,6 +115,22 @@ extension View {
     func komaGlassCircle(tint: Color? = nil, interactive: Bool = true) -> some View {
         komaGlassSurface(in: Circle(), tint: tint, interactive: interactive)
     }
+
+    /// Softly fades both edges of a horizontal strip to hint that it scrolls.
+    func komaHorizontalScrollFade(edgeFraction: CGFloat = 0.055) -> some View {
+        mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black, location: edgeFraction),
+                    .init(color: .black, location: 1.0 - edgeFraction),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        )
+    }
 }
 
 struct KomaGlassContainer<Content: View>: View {

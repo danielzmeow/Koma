@@ -1015,18 +1015,7 @@ private struct RecipesWorkspaceView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 2)
             }
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.055),
-                        .init(color: .black, location: 0.945),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
+            .komaHorizontalScrollFade()
             .padding(.horizontal, -20)
         }
     }
