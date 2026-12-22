@@ -424,6 +424,36 @@ private struct RecipesWorkspaceView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showingNewRecipeSheet = false
     @State private var showingRecipeImportPicker = false
+    @State private var query = ""
+    @State private var favorites = false
+    @State private var category: String?
+    @State private var change: SlotChange?
+
+    private var visibleRecipes: [Recipe] {
+        studio.recipes.filter { recipe in
+            let note = studio.notes[recipe] ?? RecipeNote()
+            return (!favorites || note.favorite) && (category == nil || category == note.category)
+                && (query.isEmpty || [recipe.name, recipe.filmSim.rawValue, note.category, recipe.why]
+                    .contains { $0.localizedCaseInsensitiveContains(query) })
+        }
+    }
+
+    private var recipeFilters: some View {
+        HStack {
+            Button { favorites.toggle() } label: {
+                Label("Favorites", systemImage: favorites ? "heart.fill" : "heart")
+            }.foregroundStyle(favorites ? Color.red : .secondary)
+            Spacer()
+            Menu {
+                Button("All categories") { category = nil }
+                ForEach(Set(studio.notes.values.map(\.category).filter { !$0.isEmpty }).sorted(), id: \.self) { name in
+                    Button(name) { category = name }
+                }
+            } label: {
+                Label(category ?? String(localized: "All categories"), systemImage: "line.3.horizontal.decrease")
+            }
+        }.font(.subheadline)
+    }
 
     private var studio: CameraStudioService { model.studio }
 
@@ -466,6 +496,7 @@ private struct RecipesWorkspaceView: View {
                                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.komaHairline, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(studio.isWorkingOnSlots)
 
                                 if studio.lastLiveSnapshot != nil {
                                     Button {
@@ -529,6 +560,11 @@ private struct RecipesWorkspaceView: View {
                                     .foregroundStyle(.secondary)
                                 Spacer()
                                 if let backupURL = studio.lastSlotBackupURL {
+                                    Button("Restore") {
+                                        if let backup = studio.latestBackup() {
+                                            change = SlotChange(operation: .restore(backup))
+                                        }
+                                    }.font(.caption.bold()).disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
                                     ShareLink(item: backupURL) {
                                         Label("Backup JSON", systemImage: "square.and.arrow.up")
                                             .font(.caption2.weight(.semibold))
@@ -575,7 +611,7 @@ private struct RecipesWorkspaceView: View {
                     // Verified Writes
                     if !studio.lastSlotReports.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("VERIFIED WRITES")
+                            Text("WRITE RESULTS")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .tracking(1.2)
                                 .foregroundStyle(.secondary)
@@ -610,13 +646,15 @@ private struct RecipesWorkspaceView: View {
                                 .tracking(1.2)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text("\(studio.recipes.count)")
+                            Text("\(visibleRecipes.count)")
                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }
 
-                        ForEach(Array(studio.recipes.enumerated()), id: \.offset) { _, recipe in
-                            filmRecipeCard(recipe)
+                        recipeFilters
+                        if visibleRecipes.isEmpty { Text("No matching recipes").foregroundStyle(.secondary) }
+                        ForEach(Array(visibleRecipes.enumerated()), id: \.offset) { _, recipe in
+                            filmRecipeCard(recipe).id(recipe)
                         }
                     }
                 }
@@ -626,6 +664,8 @@ private struct RecipesWorkspaceView: View {
             }
         }
         .navigationTitle("C1–C7 Recipes")
+        .searchable(text: $query, prompt: "Recipe, film or category")
+        .sheet(item: $change) { SlotReview(studio: studio, change: $0) }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -696,6 +736,7 @@ private struct RecipesWorkspaceView: View {
                         .background(swatch.color.opacity(0.14), in: Capsule())
                 }
 
+                RecipeTools(studio: studio, recipe: recipe)
                 if !recipe.why.isEmpty {
                     Text(recipe.why)
                         .font(.caption)
@@ -713,7 +754,7 @@ private struct RecipesWorkspaceView: View {
                     Menu {
                         ForEach(1...7, id: \.self) { slot in
                             Button("Load into C\(slot)") {
-                                studio.writeRecipe(recipe, toSlot: slot)
+                                change = SlotChange(operation: .write(recipe, slot))
                             }
                         }
                     } label: {

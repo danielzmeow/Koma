@@ -58,6 +58,21 @@ final class CameraStudioService: ObservableObject {
     // MARK: 2. Recipe Library & USB-C C1–C7 Slots + Live Look
 
     @Published var recipes: [Recipe] = []
+    @Published private(set) var notes: [Recipe: RecipeNote] = [:]
+
+    func saveNote(_ note: RecipeNote, for recipe: Recipe) {
+        var next = notes
+        next[recipe] = note
+        do {
+            try FileManager.default.createDirectory(at: Self.notesURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(next).write(to: Self.notesURL, options: .atomic)
+            notes = next
+        } catch { slotError = error.localizedDescription }
+    }
+
+    private static var notesURL: URL {
+        PhotoTransferService.libraryRoot.appendingPathComponent(".recipe-notes.json")
+    }
     @Published private(set) var usbLinkState: CameraLinkState = .searching
     @Published private(set) var isUSBConnected = false
     @Published private(set) var isUsingMockUSB = false
@@ -98,6 +113,9 @@ final class CameraStudioService: ObservableObject {
 
     init() {
         loadRecipes()
+        if let data = try? Data(contentsOf: Self.notesURL) {
+            notes = (try? JSONDecoder().decode([Recipe: RecipeNote].self, from: data)) ?? [:]
+        }
         reloadSavedBackups()
     }
 
@@ -177,7 +195,7 @@ final class CameraStudioService: ObservableObject {
 
             let link: any CameraLinking = useMock
                 ? MockCameraLink(scenario: .success, model: "X100VI")
-                : CameraLink.usb(searchTimeout: .seconds(30)) { msg in
+                : CameraLink.usb(searchTimeout: .seconds(30)) { [weak self] msg in
                     Task { @MainActor [weak self] in self?.log("USB Recipe: \(msg)") }
                 }
             self.activeCameraLink = link
@@ -196,9 +214,12 @@ final class CameraStudioService: ObservableObject {
                 if let realLink = link as? CameraLink {
                     let snapshots = try await realLink.fujiCamera.readAll()
                     self.cameraSlots = snapshots
+                    let info = await realLink.fujiCamera.deviceInfo
+                    self.findBackup(serial: info.serialNumber, firmware: info.deviceVersion)
                     self.slotStatusMessage = "Connected · Read \(snapshots.count) slots"
                 } else {
-                    self.cameraSlots = Self.demoSnapshots(from: self.recipes)
+                    self.cameraSlots = Self.demoSnapshots(from: (link as? MockCameraLink)?.slots ?? [:])
+                    self.findBackup(serial: "mock", firmware: "mock")
                     self.slotStatusMessage = "Connected to Mock X100VI"
                 }
                 self.log("USB recipe link ready (\(useMock ? "mock" : "hardware"))")
@@ -218,51 +239,79 @@ final class CameraStudioService: ObservableObject {
             await link.disconnect()
         }
         activeCameraLink = nil
+        cameraSlots = []
+        lastSlotBackupURL = nil
         isUSBConnected = false
         usbLinkState = .searching
     }
 
-    func writeRecipe(_ recipe: Recipe, toSlot slot: Int) {
+    private func findBackup(serial: String?, firmware: String?) {
+        guard let serial, !serial.isEmpty else { return }
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.backupsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let candidates = files.filter { $0.lastPathComponent.hasPrefix("slots-") && $0.pathExtension == "json" }
+        lastSlotBackupURL = candidates.sorted { $0.lastPathComponent > $1.lastPathComponent }.first {
+            guard let saved = try? SlotBackup.decode(Data(contentsOf: $0)) else { return false }
+            return saved.serial == serial && saved.firmware == firmware
+        }
+    }
+
+    func latestBackup() -> SlotBackup? {
+        guard let url = lastSlotBackupURL else { return nil }
+        do {
+            let backup = try SlotBackup.decode(Data(contentsOf: url))
+            try SlotBackup.validateTargets(backup.slots.map(\.slot), protected: [])
+            return backup
+        } catch { slotError = error.localizedDescription; return nil }
+    }
+
+    func apply(_ request: SlotChange) {
+        guard !isWorkingOnSlots, isUSBConnected else { return }
         guard let link = activeCameraLink else {
             slotError = "Connect a camera over USB-C (or Mock mode) first."
             return
         }
         isWorkingOnSlots = true
         slotError = nil
-        slotStatusMessage = "Backing up and writing \"\(recipe.name)\" to C\(slot)…"
-
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.isWorkingOnSlots = false }
+        slotStatusMessage = String(localized: "Backing up current slots…")
+        let expected = cameraSlots
+        let directory = Self.backupsDir
+        let backupFile = directory.appendingPathComponent("slots-\(SlotBackup.fileStamp())-\(UUID().uuidString).json")
+        Task {
+            defer { isWorkingOnSlots = false }
             do {
-                let placement = FujiSettingsFile.LookPlacement(slot: slot, recipe: recipe)
-                let backupDir = Self.backupsDir
-                let report = try await link.load(
-                    placements: [placement],
-                    protectedSlots: [],
-                    onBackup: { backup in
-                        try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
-                        let url = backupDir.appendingPathComponent("slots-\(SlotBackup.fileStamp()).json")
-                        try backup.jsonData().write(to: url, options: .atomic)
-                        Task { @MainActor [weak self] in self?.lastSlotBackupURL = url }
-                    },
-                    onSlot: { slotReport in
-                        Task { @MainActor [weak self] in
-                            self?.lastSlotReports.insert(slotReport, at: 0)
+                // FujiKit invokes this before any write, including a restore. Abort if the
+                // physical controls changed a slot while the comparison was on screen.
+                let backup: @Sendable (SlotBackup) throws -> Void = { fresh in
+                    for slot in fresh.slots {
+                        guard let old = expected.first(where: { $0.slot == slot.slot }),
+                              SlotFields(snapshot: old) == SlotFields(snapshot: slot) else {
+                            throw CameraError.invalid("Slot changed. Reconnect to review the new values.")
                         }
                     }
-                )
-                if let realLink = link as? CameraLink, let refreshed = try? await realLink.fujiCamera.readAll() {
-                    self.cameraSlots = refreshed
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try fresh.jsonData().write(to: backupFile, options: .atomic)
                 }
-                self.slotStatusMessage = report.isClean
-                    ? "C\(slot) updated & read-back verified."
-                    : "C\(slot) written with notes — check report below."
-                self.log("Wrote \(recipe.name) to C\(slot) (clean: \(report.isClean))")
+                let report: LoadReport
+                switch request.operation {
+                case .write(let recipe, let slot):
+                    report = try await link.load(placements: [.init(slot: slot, recipe: recipe)],
+                                                 protectedSlots: [], onBackup: backup, onSlot: { _ in })
+                case .restore(let saved):
+                    report = try await link.restore(saved, protectedSlots: [], onBackup: backup)
+                }
+                lastSlotReports = report.slotReports
+                slotStatusMessage = report.isClean ? String(localized: "Read-back verified.") : String(localized: "Check the slot report.")
             } catch {
-                self.slotError = "\(error)"
-                self.slotStatusMessage = nil
-                self.log("Slot write failed: \(error)")
+                slotError = error.localizedDescription
+                slotStatusMessage = nil
+            }
+            if FileManager.default.fileExists(atPath: backupFile.path) { lastSlotBackupURL = backupFile }
+            if let real = link as? CameraLink {
+                do { cameraSlots = try await real.fujiCamera.readAll() }
+                catch { cameraSlots = []; slotError = "Reconnect to reload camera slots." }
+            } else if let mock = link as? MockCameraLink {
+                cameraSlots = Self.demoSnapshots(from: mock.slots)
             }
         }
     }
@@ -327,7 +376,7 @@ final class CameraStudioService: ObservableObject {
             defer { self.isRawConvBusy = false }
             await self.disconnectRawConverter()
             let transport = ImageCaptureTransport()
-            let converter = FujiRawConverter(transport: transport) { msg in
+            let converter = FujiRawConverter(transport: transport) { [weak self] msg in
                 Task { @MainActor [weak self] in self?.log("RAW Conv: \(msg)") }
             }
             self.rawConverter = converter
@@ -632,10 +681,11 @@ final class CameraStudioService: ObservableObject {
         ),
     ]
 
-    private static func demoSnapshots(from recipes: [Recipe]) -> [SlotSnapshot] {
-        recipes.prefix(7).enumerated().map { idx, r in
-            let props = SlotEncoder.writes(for: PresetValues(recipe: r)).map { RawProp(id: $0.propID, bytes: $0.bytes) }
-            return SlotSnapshot(slot: idx + 1, name: r.slotName, rawProps: props)
+    private static func demoSnapshots(from recipes: [Int: Recipe]) -> [SlotSnapshot] {
+        (1...7).map { slot in
+            let r = recipes[slot] ?? Recipe(name: "C\(slot)", filmSim: .provia)
+            let props = SlotEncoder.writes(for: r).map { RawProp(id: $0.propID, bytes: $0.bytes) }
+            return SlotSnapshot(slot: slot, name: r.slotName, rawProps: props)
         }
     }
 }
