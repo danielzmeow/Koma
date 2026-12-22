@@ -24,7 +24,6 @@ struct TransferView: View {
     @State private var manualSSID = ""
     @State private var manualPassword = ""
     @State private var showingFolderPicker = false
-    @State private var revealWifiPassword = false
     @State private var inspectedPhoto: ImportedPhoto?
     @State private var selectedFilmFilter: String? = nil
     @State private var showingCameraGallery = false
@@ -181,10 +180,6 @@ struct TransferView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         cameraImportEntry
 
-                        if transfer.wifiPhase.isBusy, let credentials = transfer.wifiCredentials {
-                            wifiCredentialsBar(credentials)
-                        }
-
                         if !transfer.frames.isEmpty {
                             emulsionFilterBar
                         }
@@ -319,7 +314,6 @@ struct TransferView: View {
             }
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.34, dampingFraction: 0.86), value: isSelectingPhotos)
-        .onChange(of: transfer.wifiCredentials) { revealWifiPassword = false }
         .fileImporter(
             isPresented: $showingFolderPicker,
             allowedContentTypes: [.folder],
@@ -822,6 +816,18 @@ struct TransferView: View {
     @ViewBuilder
     private var importSourceMenuItems: some View {
         Button {
+            if transfer.isWifiConnected {
+                showingCameraGallery = true
+            } else if canWakeWifi {
+                transfer.selectedRoute = .wifi
+                AppModel.shared.startWifiTransfer(skipBLEWake: false)
+            }
+        } label: {
+            Label("Import from Wi-Fi", systemImage: "wifi")
+        }
+        .disabled(!canImportFromWifi)
+
+        Button {
             transfer.selectedRoute = .usb
             transfer.connectUSB()
         } label: {
@@ -856,7 +862,7 @@ struct TransferView: View {
         Button {
             showingManualWifiSheet = true
         } label: {
-            Label("Manual Wi-Fi…", systemImage: "wifi")
+            Label("Manual Wi-Fi…", systemImage: "wifi.circle")
         }
     }
 
@@ -1124,45 +1130,6 @@ struct TransferView: View {
         .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
     }
 
-    private func wifiCredentialsBar(_ creds: CameraWifiCredentials) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wifi")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.komaActive)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(creds.ssid)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                Text(creds.password.isEmpty
-                     ? String(localized: "Open Camera AP")
-                     : (revealWifiPassword ? creds.password : String(repeating: "•", count: min(creds.password.count, 14))))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if !creds.password.isEmpty {
-                Button(revealWifiPassword ? String(localized: "Hide") : String(localized: "Reveal")) {
-                    revealWifiPassword.toggle()
-                }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-                Button {
-                    UIPasteboard.general.string = creds.password
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(7)
-                        .background(Color.komaSubtleFill, in: Circle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .komaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
     private func promptBanner(_ text: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "camera.viewfinder")
@@ -1271,14 +1238,6 @@ struct TransferView: View {
     private var manualWifiSheet: some View {
         NavigationStack {
             Form {
-                if let creds = transfer.wifiCredentials {
-                    Section("Last Camera Hotspot") {
-                        wifiCredentialsBar(creds)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                            .listRowBackground(Color.clear)
-                    }
-                }
-
                 Section("Camera Wi-Fi") {
                     TextField("SSID (optional if joined)", text: $manualSSID)
                         .autocorrectionDisabled()

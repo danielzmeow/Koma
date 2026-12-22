@@ -2192,7 +2192,18 @@
         }
       }
     },
+    "Hidden" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏"
+          }
+        }
+      }
+    },
     "Hide" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2313,6 +2324,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "从相机导入"
+          }
+        }
+      }
+    },
+    "Import from Wi-Fi" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 Wi-Fi 导入"
           }
         }
       }
@@ -3979,6 +4000,7 @@
       }
     },
     "Reveal" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
