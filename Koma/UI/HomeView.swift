@@ -95,23 +95,19 @@ struct HomeView: View {
 
     // MARK: Toolbar Status Pill & Resume Control
 
-    @ViewBuilder
+    private var backgroundActiveLabel: String {
+        model.isBackgroundActive ? String(localized: "Pause") : String(localized: "Resume")
+    }
+
+    private var backgroundActiveIcon: String {
+        model.isBackgroundActive ? "pause.fill" : "play.fill"
+    }
+
     private var homeResumeControl: some View {
-        if state == .ready && model.isBackgroundActive {
-            Button {
-                model.setBackgroundActive(false)
-            } label: {
-                Label("Pause", systemImage: "pause.fill")
-            }
-        } else {
-            Button {
-                if model.isBackgroundActive {
-                    model.setBackgroundActive(false)
-                }
-                model.setBackgroundActive(true)
-            } label: {
-                Label("Resume", systemImage: "play.fill")
-            }
+        Button {
+            model.toggleBackgroundActive()
+        } label: {
+            Label(backgroundActiveLabel, systemImage: backgroundActiveIcon)
         }
     }
 
@@ -348,12 +344,9 @@ struct HomeView: View {
                     .foregroundStyle(.primary)
                 Spacer()
                 Button {
-                    if model.isBackgroundActive {
-                        model.setBackgroundActive(false)
-                    }
-                    model.setBackgroundActive(true)
+                    model.toggleBackgroundActive()
                 } label: {
-                    Label("Resume", systemImage: "play.fill")
+                    Label(backgroundActiveLabel, systemImage: backgroundActiveIcon)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.komaPrimaryButtonFg)
                         .padding(.horizontal, 12)
@@ -385,7 +378,7 @@ struct HomeView: View {
 
     private var pausedCard: some View {
         Button {
-            model.setBackgroundActive(true)
+            model.toggleBackgroundActive()
         } label: {
             Text("Resume Koma")
         }

@@ -125,6 +125,10 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func toggleBackgroundActive() {
+        setBackgroundActive(!isBackgroundActive)
+    }
+
     func toggleBackgroundActiveFromIntent() {
         if camera.isActive {
             setBackgroundActive(false, keepLiveActivityWhenPaused: true)

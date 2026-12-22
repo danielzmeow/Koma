@@ -17,7 +17,6 @@ struct SettingsView: View {
 
     @State private var identityName = PairedCameraStore.identityName
     @State private var writesSpeed = PairedCameraStore.writesSpeed
-    @State private var backgroundActive = PairedCameraStore.backgroundActive
     @State private var confirmingForget = false
     @State private var currentAppIcon: KomaAppIcon = .current
 
@@ -28,25 +27,18 @@ struct SettingsView: View {
             Form {
                 // MARK: - Koma Active & Demo Mode
                 Section {
-                    Toggle(isOn: $backgroundActive) {
+                    Toggle(isOn: Binding(
+                        get: { model.isBackgroundActive },
+                        set: { model.setBackgroundActive($0) }
+                    )) {
                         SettingsRowLabel(
                             title: "Koma Active",
-                            subtitle: backgroundActive ? "Background geotagging enabled" : "Paused",
+                            subtitle: model.isBackgroundActive ? "Background geotagging enabled" : "Paused",
                             icon: "dot.radiowaves.left.and.right",
                             color: .komaActive
                         )
                     }
                     .tint(.green)
-                    .onChange(of: backgroundActive) { _, value in
-                        if model.isBackgroundActive != value {
-                            model.setBackgroundActive(value)
-                        }
-                    }
-                    .onChange(of: model.isBackgroundActive) { _, value in
-                        if backgroundActive != value {
-                            backgroundActive = value
-                        }
-                    }
 
                     Toggle(isOn: Binding(
                         get: { model.isDemoMode },
