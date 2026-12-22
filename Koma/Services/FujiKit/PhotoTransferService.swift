@@ -487,6 +487,7 @@ final class PhotoTransferService: ObservableObject {
 
                 do {
                     let day = item.dayKey
+                    try await self.library.removeMissingFiles(from: day)
                     let status = try await self.library.status(of: item, day: day, route: source.route)
                     var fileName: String
                     switch status {
@@ -520,6 +521,7 @@ final class PhotoTransferService: ObservableObject {
                     let finalDay = captured?.dayKey ?? day
                     try Task.checkCancellation()
                     if finalDay != day {
+                        try await self.library.removeMissingFiles(from: finalDay)
                         switch try await self.library.status(of: item, day: finalDay, route: source.route) {
                         case .new(let name): fileName = name
                         case .already, .adopted:
@@ -683,6 +685,11 @@ final class PhotoTransferService: ObservableObject {
         }
         defer { reloadLibrary() }
         do {
+            let reconciliationErrors = await library.removeMissingFiles()
+            for message in reconciliationErrors {
+                log("Import library: \(message)")
+            }
+            try Task.checkCancellation()
             let summary = try await PhotoImporter.run(source: source, library: library, options: options) {
                 continuation.yield($0)
             }
@@ -776,11 +783,7 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
-    func deleteImportedPhoto(_ photo: ImportedPhoto) {
-        deleteImportedPhotos([photo])
-    }
-
-    func deleteImportedPhotos(_ photos: [ImportedPhoto]) {
+    func deleteImportedPhotos(_ photos: [ImportedPhoto]) async {
         let fileManager = FileManager.default
         var removedIDs: Set<String> = []
         for photo in photos {
@@ -801,6 +804,14 @@ final class PhotoTransferService: ObservableObject {
                 return remaining.isEmpty ? nil : ImportedDayGroup(day: group.day, photos: remaining)
             }
         } else {
+            let affectedDays = Set(photos.filter { removedIDs.contains($0.id) && $0.route != "sample" }.map(\.day))
+            for day in affectedDays {
+                do {
+                    try await library.removeMissingFiles(from: day)
+                } catch {
+                    lastError = (error as? ImportError)?.description ?? error.localizedDescription
+                }
+            }
             reloadLibrary()
         }
     }
@@ -903,6 +914,47 @@ final class PhotoTransferService: ObservableObject {
         }
         groups.sort { $0.day > $1.day }
         return groups
+    }
+}
+
+extension ImportLibrary {
+    /// Check the files recorded by older app versions before FujiKit plans an import.
+    /// These methods run on the same actor that adopts files and commits new downloads.
+    func removeMissingFiles() -> [String] {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: root.path) else { return [] }
+        do {
+            let folders = try fileManager.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+            )
+            var errors: [String] = []
+            for folder in folders where (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                do {
+                    try removeMissingFiles(from: folder.lastPathComponent)
+                } catch {
+                    errors.append(String(describing: error))
+                }
+            }
+            return errors
+        } catch {
+            return [error.localizedDescription]
+        }
+    }
+
+    func removeMissingFiles(from day: String) throws {
+        let fileManager = FileManager.default
+        let url = manifestURL(for: day)
+        guard fileManager.fileExists(atPath: url.path) else { return }
+
+        var record = try manifest(for: day)
+        let existingFiles = Set(try fileManager.contentsOfDirectory(atPath: folder(for: day).path))
+        let count = record.files.count
+        record.files.removeAll { !existingFiles.contains($0.file) }
+        guard record.files.count != count else { return }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(record).write(to: url, options: .atomic)
     }
 }
 

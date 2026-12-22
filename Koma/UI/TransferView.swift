@@ -110,7 +110,7 @@ struct TransferView: View {
             .onChange(of: transfer.wifiPhase.isConnected) { _, connected in
                 showingCameraGallery = connected
             }
-            .alert("Disconnect Camera?", isPresented: disconnectConfirmation(inGallery: false)) {
+            .alert("Disconnect Camera?", isPresented: $confirmingDisconnect) {
                 Button("Cancel", role: .cancel) {}
                 disconnectAction
             }
@@ -183,8 +183,9 @@ struct TransferView: View {
         .alert("Delete from Koma?", isPresented: $confirmingPhotoDeletion) {
             Button("Cancel", role: .cancel) { photosToDelete = [] }
             Button("Delete", role: .destructive) {
-                transfer.deleteImportedPhotos(photosToDelete)
+                let photos = photosToDelete
                 photosToDelete = []
+                Task { await transfer.deleteImportedPhotos(photos) }
                 isSelectingPhotos = false
                 selectedPhotoIDs.removeAll()
             }
@@ -276,18 +277,21 @@ struct TransferView: View {
                     CameraHardwareVisual(
                         style: CameraAssetCatalog.bodyStyle(forCameraNamed: connectedCameraTitle),
                         isLive: bleReady || transfer.wifiPhase.isConnected,
-                        scale: 0.4,
+                        scale: 0.23,
                         showShadow: false,
                         interactive: false,
                         searching: transfer.wifiPhase.isBusy
                     )
-                    .frame(width: 72, height: 50)
+                    .frame(width: 46, height: 38)
+                    .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 10))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Import from Camera")
                             .font(.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         Text(cameraImportStatus)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -295,7 +299,8 @@ struct TransferView: View {
                             .truncationMode(.tail)
                     }
 
-                    Spacer(minLength: 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
                     if !transfer.wifiPhase.isBusy {
                         Image(systemName: "chevron.right")
                             .font(.footnote.weight(.semibold))
@@ -339,13 +344,6 @@ struct TransferView: View {
             confirmingDisconnect = true
         }
         .disabled(transfer.isImporting)
-    }
-
-    private func disconnectConfirmation(inGallery: Bool) -> Binding<Bool> {
-        Binding(
-            get: { confirmingDisconnect && showingCameraGallery == inGallery },
-            set: { confirmingDisconnect = $0 }
-        )
     }
 
     private var disconnectAction: some View {
@@ -486,9 +484,6 @@ struct TransferView: View {
 
     private var localSelectionBar: some View {
         let exportable = selectedFrames.map(\.primary).filter(\.canSaveToPhotos)
-        let saveDisabled = exportable.isEmpty || isSavingPhotos
-        let deleteDisabled = selectedFrames.isEmpty || isSavingPhotos
-
         return VStack(spacing: 8) {
             if !selectedFrames.isEmpty && exportable.isEmpty {
                 Text("RAW files stay in Koma.")
@@ -498,7 +493,7 @@ struct TransferView: View {
                     .background(.regularMaterial, in: Capsule())
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 12) {
                 Button {
                     savePhotos(exportable)
                 } label: {
@@ -511,30 +506,26 @@ struct TransferView: View {
                     .font(.headline)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .foregroundStyle(saveDisabled ? Color.secondary : Color.komaPrimaryButtonFg)
-                    .background(saveDisabled ? Color.komaSubtleFill : Color.komaPrimaryButtonBg, in: Capsule())
+                    .frame(maxWidth: .infinity, minHeight: 38)
                 }
-                .buttonStyle(.plain)
-                .disabled(saveDisabled)
+                .transferGlassButton()
+                .buttonBorderShape(.capsule)
+                .disabled(exportable.isEmpty || isSavingPhotos)
                 .accessibilityValue(Text("\(selectedFrames.count) selected"))
 
-                Button(role: .destructive) {
+                Button {
                     confirmDeletion(of: selectedFrames)
                 } label: {
                     Label("Delete from Koma", systemImage: "trash")
                         .labelStyle(.iconOnly)
                         .font(.headline)
-                        .frame(width: 52, height: 52)
-                        .foregroundStyle(deleteDisabled ? Color.secondary : Color.komaAlert)
-                        .contentShape(Circle())
+                        .frame(width: 34, height: 38)
                 }
-                .buttonStyle(.plain)
-                .disabled(deleteDisabled)
+                .transferGlassButton()
+                .buttonBorderShape(.circle)
+                .tint(Color.komaAlert)
+                .disabled(selectedFrames.isEmpty || isSavingPhotos)
             }
-            .padding(5)
-            .background(.regularMaterial, in: Capsule())
-            .overlay { Capsule().strokeBorder(Color.komaHairline) }
         }
         .padding(.horizontal, 20)
     }
@@ -657,34 +648,17 @@ struct TransferView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { showingCameraGallery = false }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     let allSelected = !transfer.remoteItems.isEmpty && transfer.selectedItemIDs.count == transfer.remoteItems.count
-                    Button {
+                    Button(allSelected ? String(localized: "Clear") : String(localized: "Select All")) {
                         if allSelected {
                             transfer.clearSelection()
                         } else {
                             transfer.selectAllRemote()
                         }
-                    } label: {
-                        Label(
-                            allSelected ? String(localized: "Clear") : String(localized: "Select All"),
-                            systemImage: allSelected ? "checkmark.circle.fill" : "checkmark.circle"
-                        )
-                        .labelStyle(.iconOnly)
                     }
                     .disabled(transfer.isImporting || transfer.remoteItems.isEmpty)
-
-                    Menu {
-                        disconnectMenuItem
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .accessibilityLabel("Camera Connection")
                 }
-            }
-            .alert("Disconnect Camera?", isPresented: disconnectConfirmation(inGallery: true)) {
-                Button("Cancel", role: .cancel) {}
-                disconnectAction
             }
             .alert("Transfer", isPresented: transferErrorPresented) {
                 Button("OK", role: .cancel) {}
@@ -755,7 +729,7 @@ struct TransferView: View {
                 .background(.regularMaterial, in: Capsule())
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 12) {
                 Button {
                     transfer.downloadSelected()
                 } label: {
@@ -766,11 +740,10 @@ struct TransferView: View {
                     .font(.headline)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity, minHeight: 54)
-                    .foregroundStyle(importDisabled ? Color.secondary : Color.komaPrimaryButtonFg)
-                    .background(importDisabled ? Color.komaSubtleFill : Color.komaPrimaryButtonBg, in: Capsule())
+                    .frame(maxWidth: .infinity, minHeight: 38)
                 }
-                .buttonStyle(.plain)
+                .transferGlassButton()
+                .buttonBorderShape(.capsule)
                 .disabled(importDisabled)
 
                 Button {
@@ -780,16 +753,12 @@ struct TransferView: View {
                         .font(.headline)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundStyle(importNewDisabled ? Color.secondary : Color.primary)
-                        .contentShape(Capsule())
+                        .frame(maxWidth: .infinity, minHeight: 38)
                 }
-                .buttonStyle(.plain)
+                .transferGlassButton()
+                .buttonBorderShape(.capsule)
                 .disabled(importNewDisabled)
             }
-            .padding(5)
-            .background(.regularMaterial, in: Capsule())
-            .overlay { Capsule().strokeBorder(Color.komaHairline) }
         }
         .padding(.horizontal, 20)
     }
@@ -968,6 +937,17 @@ struct TransferView: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func transferGlassButton() -> some View {
+        if #available(iOS 26.0, *) {
+            buttonStyle(.glass)
+        } else {
+            buttonStyle(.bordered)
+        }
     }
 }
 
@@ -1293,8 +1273,10 @@ struct ImportedPhotoDetailSheet: View {
                         }
 
                         Button(role: .destructive) {
-                            model.transfer.deleteImportedPhoto(photo)
-                            dismiss()
+                            Task {
+                                await model.transfer.deleteImportedPhotos([photo])
+                                dismiss()
+                            }
                         } label: {
                             Label("Delete from Koma", systemImage: "trash")
                                 .font(.caption.weight(.semibold))
