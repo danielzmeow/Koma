@@ -101,7 +101,7 @@ struct GeoMapDetailView: View {
                         Circle()
                             .fill(isLive ? Color.komaActive : Color.secondary)
                             .frame(width: 7, height: 7)
-                        Text(isLive ? "iPhone location" : "Last iPhone location")
+                        Text(isLive ? String(localized: "iPhone location") : String(localized: "Last iPhone location"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
@@ -141,7 +141,7 @@ struct GeoMapDetailView: View {
                 Button {
                     copyCoordinates()
                 } label: {
-                    Label(copied ? "Copied" : "Copy Coords", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    Label(copied ? String(localized: "Copied") : String(localized: "Copy Coords"), systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)

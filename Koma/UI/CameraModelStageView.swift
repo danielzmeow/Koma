@@ -36,7 +36,8 @@ struct CameraModelStageView: View {
                     searching: [.connecting, .handshaking, .searching].contains(state)
                 )
                 if let battery {
-                    Label("\(battery)%", systemImage: "battery.\(Int((Double(battery) / 25).rounded()) * 25)percent")
+                    let batteryText = (Double(battery) / 100.0).formatted(.percent.precision(.fractionLength(0)))
+                    Label(batteryText, systemImage: "battery.\(Int((Double(battery) / 25).rounded()) * 25)percent")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
