@@ -269,7 +269,9 @@ private final class LiveActivitySession {
         switch state.status {
         case .disconnected:
             return (state.lastSync ?? Date()).addingTimeInterval(120)
-        case .ready, .searching, .connecting, .bluetoothOff, .unauthorized, .paused:
+        case .ready:
+            return state.lastSync?.addingTimeInterval(60)
+        case .searching, .connecting, .bluetoothOff, .unauthorized, .paused:
             return nil
         }
     }

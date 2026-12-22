@@ -9,6 +9,26 @@
 import ActivityKit
 import Foundation
 
+nonisolated enum GPSQuality {
+    case waiting, stale, imprecise, tagging
+
+    init(sync: Date?, accuracy: Double?, now: Date = .now) {
+        guard let sync else { self = .waiting; return }
+        if now.timeIntervalSince(sync) >= 60 { self = .stale }
+        else if let accuracy, accuracy > 50 { self = .imprecise }
+        else { self = .tagging }
+    }
+
+    var label: String {
+        switch self {
+        case .waiting: String(localized: "Waiting for GPS")
+        case .stale: String(localized: "GPS Stale")
+        case .imprecise: String(localized: "Low Accuracy")
+        case .tagging: String(localized: "Tagging")
+        }
+    }
+}
+
 /// High-level geotagging state rendered by the Lock Screen card and Dynamic Island.
 public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendable, CaseIterable {
     case ready
@@ -123,6 +143,10 @@ public nonisolated struct GeotagActivityAttributes: ActivityAttributes, Sendable
             self.placeName = placeName
             self.lastSync = lastSync
             self.syncCount = syncCount
+        }
+
+        var displayLabel: String {
+            status == .ready ? GPSQuality(sync: lastSync, accuracy: horizontalAccuracy).label : status.label
         }
 
         public var isConnected: Bool { status == .ready }

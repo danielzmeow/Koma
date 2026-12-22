@@ -34,7 +34,15 @@ final class GeotagCameraService: NSObject, ObservableObject {
     // MARK: Observable state
 
     @Published private(set) var state: CameraConnectionState = .noCamera
-    @Published private(set) var pairedCamera: PairedCamera?
+    @Published private(set) var pairedCamera: PairedCamera? {
+        didSet {
+            if oldValue?.identifier != pairedCamera?.identifier {
+                lastSyncDate = nil
+                lastSentCoordinate = nil
+                syncCount = 0
+            }
+        }
+    }
     @Published private(set) var discoveredCameras: [DiscoveredCamera] = []
     @Published private(set) var isScanningForPairing = false
     @Published private(set) var lastSyncDate: Date?
@@ -458,6 +466,7 @@ extension GeotagCameraService: DriverHost {
 
     func driverDidBecomeReady() {
         guard state != .ready else { return }
+        lastSyncDate = nil
         state = .ready
         log("Ready — feeding GPS to \(pairedCamera?.displayName ?? "camera").")
         driver?.pushGeotag()
@@ -465,6 +474,7 @@ extension GeotagCameraService: DriverHost {
     }
 
     func driverDidSendGeotag(_ coordinate: CLLocationCoordinate2D) {
+        guard state == .ready else { return }
         lastSyncDate = Date()
         lastSentCoordinate = coordinate
         syncCount += 1
@@ -677,7 +687,7 @@ extension GeotagCameraService: CBPeripheralDelegate {
     ) {
         MainActor.assumeIsolated {
             let key = FujiBLE.normalize(characteristic.uuid.uuidString)
-            if var waiters = notifyStateWaiters[key], !waiters.isEmpty {
+            if let waiters = notifyStateWaiters[key], !waiters.isEmpty {
                 let ok = error == nil && characteristic.isNotifying
                 for cont in waiters { cont.resume(returning: ok) }
                 notifyStateWaiters[key] = nil

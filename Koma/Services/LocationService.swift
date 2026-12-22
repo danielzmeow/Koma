@@ -22,6 +22,27 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private let manager = CLLocationManager()
     private var backgroundSession: Any?
     private var isRunning = false
+    private var anchor: CLLocation?
+    private var refresh: Task<Void, Never>?
+
+    // Limit stationary callbacks but periodically reacquire a fix before it expires.
+    private func adapt(to fix: CLLocation) {
+        guard isRunning else { return }
+        if fix.horizontalAccuracy > 30 || fix.speed > 1 || anchor.map({ fix.distance(from: $0) > 15 }) != false {
+            anchor = fix
+            manager.distanceFilter = kCLDistanceFilterNone
+            refresh?.cancel()
+            refresh = nil
+        } else if let anchor, fix.timestamp.timeIntervalSince(anchor.timestamp) >= 90, refresh == nil {
+            manager.distanceFilter = 10
+            refresh = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled, let self else { return }
+                self.manager.distanceFilter = kCLDistanceFilterNone
+                self.refresh = nil
+            }
+        }
+    }
 
     // Reverse geocoding is rate-limited by Apple, so throttle by time + distance.
     private let geocoder = CLGeocoder()
@@ -70,6 +91,10 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        refresh?.cancel()
+        refresh = nil
+        anchor = nil
+        manager.distanceFilter = kCLDistanceFilterNone
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false
         if #available(iOS 17.0, *), let session = backgroundSession as? CLBackgroundActivitySession {
@@ -89,6 +114,11 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         MainActor.assumeIsolated {
             authorization = manager.authorizationStatus
+            if authorization == .denied || authorization == .restricted {
+                location = nil
+                placeName = nil
+                geocoder.cancelGeocode()
+            }
             if authorization == .authorizedAlways || authorization == .authorizedWhenInUse {
                 self.manager.allowsBackgroundLocationUpdates = true
             }
@@ -96,8 +126,10 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     nonisolated func locationManager(_: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let latest = locations.last else { return }
+        guard let latest = locations.last, latest.horizontalAccuracy >= 0, abs(latest.timestamp.timeIntervalSinceNow) < 30 else { return }
         MainActor.assumeIsolated {
+            guard isRunning else { return }
+            adapt(to: latest)
             location = latest
             onLocation?(latest)
             reverseGeocodeIfNeeded(latest)
@@ -119,7 +151,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         geocoder.reverseGeocodeLocation(location) { [weak self] placemarks, _ in
             guard let placemark = placemarks?.first else { return }
             let name = LocationService.shortAddress(from: placemark)
-            Task { @MainActor in self?.placeName = name }
+            Task { @MainActor [weak self] in self?.placeName = name }
         }
     }
 

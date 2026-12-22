@@ -14,6 +14,8 @@ import FujiKit
 
 @MainActor
 final class FujifilmDriver: BaseCameraDriver, CameraDriver {
+    private var pendingFix: CLLocation?
+    private var needsLatestFix = false
     private var handshakeComplete = false
     private var variant: CameraVariant { camera.fujifilmVariant }
 
@@ -45,8 +47,7 @@ final class FujifilmDriver: BaseCameraDriver, CameraDriver {
             handleStatusRead(bytes)
         case FujifilmProtocol.Shared.geotagUpdate:
             if bytes.starts(with: FujifilmProtocol.Signal.geotagRequested) {
-                markReady()
-                pushGeotag()
+                if handshakeComplete { pushGeotag() } else { markReady() }
             }
         case FujifilmProtocol.Shared.notify1:
             if bytes.starts(with: FujifilmProtocol.Signal.configured) {
@@ -58,6 +59,16 @@ final class FujifilmDriver: BaseCameraDriver, CameraDriver {
     }
 
     func didWriteValue(for uuid: CBUUID, error: Error?) {
+        if uuid == FujifilmProtocol.Shared.geotagCharacteristic {
+            let fix = pendingFix
+            pendingFix = nil
+            if error == nil, let fix { host.driverDidSendGeotag(fix.coordinate) }
+            if needsLatestFix {
+                needsLatestFix = false
+                pushGeotag()
+            }
+            return
+        }
         guard error == nil else { return }
         switch uuid {
         case FujifilmProtocol.Secure.statusCharacteristic,
@@ -85,7 +96,15 @@ final class FujifilmDriver: BaseCameraDriver, CameraDriver {
     func pushGeotag() {
         guard handshakeComplete,
               characteristic(FujifilmProtocol.Shared.geotagCharacteristic) != nil,
-              let location = host.currentLocation else { return }
+              peripheral?.state == .connected,
+              let location = host.currentLocation,
+              location.horizontalAccuracy >= 0,
+              abs(location.timestamp.timeIntervalSinceNow) < 30 else { return }
+        guard pendingFix == nil else {
+            needsLatestFix = true
+            return
+        }
+        pendingFix = location
         let speed = host.writesSpeed ? max(location.speed, 0) : nil
         let packet = FujifilmProtocol.geotagPacket(
             latitude: location.coordinate.latitude,
@@ -95,7 +114,6 @@ final class FujifilmDriver: BaseCameraDriver, CameraDriver {
             speed: speed
         )
         write(packet, to: FujifilmProtocol.Shared.geotagCharacteristic)
-        host.driverDidSendGeotag(location.coordinate)
     }
 
     // MARK: Steps

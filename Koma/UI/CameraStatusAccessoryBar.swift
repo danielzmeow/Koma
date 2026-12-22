@@ -47,7 +47,7 @@ struct CameraStatusAccessoryBar: View {
             return String(localized: "Opening Gallery…")
         case .connected(let camName, let count, let battery):
             let clean = CameraAssetCatalog.modelTitle(forCameraNamed: camName)
-            if let battery { return "\(clean) · \(count) · \(battery)%" }
+            if let battery, battery <= 100 { return "\(clean) · \(count) · \(battery)%" }
             return String(localized: "\(clean) · \(count) items")
         case .failed:
             return String(localized: "\(modelTitle) · Retry")
@@ -57,7 +57,7 @@ struct CameraStatusAccessoryBar: View {
             case .ready:
                 return selection == .transfer
                     ? String(localized: "\(modelTitle) · Wi-Fi Ready")
-                    : String(localized: "\(modelTitle) · Tagging")
+                    : "\(modelTitle) · \(model.gpsQuality().label)"
             case .searching, .connecting:
                 return String(localized: "\(modelTitle) · Searching")
             case .handshaking:
@@ -99,7 +99,7 @@ struct CameraStatusAccessoryBar: View {
                 if let place = model.location.placeName, !place.isEmpty {
                     return place
                 }
-                return String(localized: "Writing GPS into every shot")
+                return String(localized: "Sending coordinates to camera")
             }
             if bleState == .disconnected {
                 return String(localized: "Will reconnect automatically when in range")
@@ -126,7 +126,9 @@ struct CameraStatusAccessoryBar: View {
             leadingGlyph
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(primaryLine)
+                TimelineView(.periodic(from: .now, by: 5)) { _ in
+                    Text(primaryLine)
+                }
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)

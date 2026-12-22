@@ -208,7 +208,11 @@ final class AppModel: ObservableObject {
     }
 
     private var liveActivityCoordinate: CLLocationCoordinate2D? {
-        camera.lastSentCoordinate ?? location.location?.coordinate
+        camera.lastSentCoordinate
+    }
+
+    func gpsQuality(at date: Date = .now) -> GPSQuality {
+        GPSQuality(sync: camera.lastSyncDate, accuracy: validAccuracy, now: date)
     }
 
     private var validAccuracy: Double? {

@@ -81,6 +81,7 @@ struct HomeView: View {
                     location: loc,
                     placeName: model.location.placeName,
                     cameraName: paired?.displayName,
+                    sent: model.camera.lastSentCoordinate,
                     isLive: state == .ready
                 )
             }
@@ -93,7 +94,9 @@ struct HomeView: View {
     private var statusAndLinkPill: some View {
         HStack(spacing: 6) {
             statusDot
-            Text(status.shortTitle)
+            TimelineView(.periodic(from: .now, by: 5)) { context in
+                Text(state == .ready ? model.gpsQuality(at: context.date).label : status.shortTitle)
+            }
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(.primary)
 
@@ -427,14 +430,16 @@ struct HomeView: View {
     private func compactFreshness(_ loc: CLLocation, isOffline: Bool) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let age = max(0, ctx.date.timeIntervalSince(loc.timestamp))
-            let fresh = !isOffline && age < 8
+            let quality = model.gpsQuality(at: ctx.date)
+            let fresh = !isOffline && quality == .tagging
+            let sentAge = model.camera.lastSyncDate.map { max(0, ctx.date.timeIntervalSince($0)) }
             let blink = Int(ctx.date.timeIntervalSince1970) % 2 == 0
             HStack(spacing: 5) {
                 Circle()
                     .fill(fresh ? Color.komaActive : Color.komaWaiting)
                     .frame(width: 7, height: 7)
                     .opacity(fresh && !blink ? 0.35 : 1)
-                Text(Self.shortAge(age))
+                Text(isOffline ? Self.shortAge(age) : fresh ? "↑ " + Self.shortAge(sentAge ?? 0) : quality.label)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(isOffline ? Color.komaWaiting : Color.secondary)
@@ -608,7 +613,7 @@ private struct StatusPresentation {
         case .ready:
             title = String(localized: "Tagging Photos")
             shortTitle = String(localized: "Tagging")
-            detail = String(localized: "Writing GPS into every shot")
+            detail = String(localized: "Sending coordinates to camera")
             tint = .komaActive
         case .searching, .connecting:
             title = String(localized: "Looking for Camera")

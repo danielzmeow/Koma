@@ -19,6 +19,13 @@ struct GeotagLiveActivityWithSmartStack: Widget {
     }
 }
 
+private extension GeotagActivityAttributes.ContentState {
+    var gpsWarning: Bool {
+        status == .ready && GPSQuality(sync: lastSync, accuracy: horizontalAccuracy) != .tagging
+    }
+    var displayTint: Color { gpsWarning ? ActivityPalette.waiting : ActivityPalette.tint(for: status) }
+}
+
 private enum GeotagLiveActivityConfiguration {
     static func make() -> some WidgetConfiguration {
         ActivityConfiguration(for: GeotagActivityAttributes.self) { context in
@@ -28,7 +35,7 @@ private enum GeotagLiveActivityConfiguration {
                 .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
             let state = context.state
-            let tint = ActivityPalette.tint(for: state.status)
+            let tint = state.displayTint
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -41,7 +48,7 @@ private enum GeotagLiveActivityConfiguration {
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    StatusBadgeView(status: state.status, isAOD: false)
+                    StatusBadgeView(state: state, isAOD: false)
                         .padding(.trailing, 2)
                 }
 
@@ -85,11 +92,11 @@ private enum GeotagLiveActivityConfiguration {
                     .padding(.bottom, 6)
                 }
             } compactLeading: {
-                Image(systemName: state.status.symbolName)
+                Image(systemName: state.gpsWarning ? "location.slash" : state.status.symbolName)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(tint)
             } compactTrailing: {
-                if let badge = state.status.compactBadge {
+                if let badge = state.gpsWarning ? "GPS" : state.status.compactBadge {
                     Text(badge)
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(tint)
@@ -102,7 +109,7 @@ private enum GeotagLiveActivityConfiguration {
                         .minimumScaleFactor(0.75)
                 }
             } minimal: {
-                Image(systemName: state.status.symbolName)
+                Image(systemName: state.gpsWarning ? "location.slash" : state.status.symbolName)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(tint)
             }
@@ -136,7 +143,7 @@ private struct LockScreenBannerView: View {
     let state: GeotagActivityAttributes.ContentState
 
     private var tint: Color {
-        isAOD ? Color.primary.opacity(0.65) : ActivityPalette.tint(for: state.status)
+        isAOD ? Color.primary.opacity(0.65) : state.displayTint
     }
 
     var body: some View {
@@ -151,7 +158,7 @@ private struct LockScreenBannerView: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 7) {
-                    StatusBadgeView(status: state.status, isAOD: isAOD)
+                    StatusBadgeView(state: state, isAOD: isAOD)
                     if !isAOD {
                         ToggleActionButton(
                             status: state.status,
@@ -202,7 +209,7 @@ private struct LockScreenBannerView: View {
 private struct SmallActivityBannerView: View {
     let state: GeotagActivityAttributes.ContentState
 
-    private var tint: Color { ActivityPalette.tint(for: state.status) }
+    private var tint: Color { state.displayTint }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -218,7 +225,7 @@ private struct SmallActivityBannerView: View {
                     Circle()
                         .fill(tint)
                         .frame(width: 6, height: 6)
-                    Text(state.status.label)
+                    Text(state.displayLabel)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tint)
                 }
@@ -281,10 +288,10 @@ private struct CameraIdentityRow: View {
 }
 
 private struct StatusBadgeView: View {
-    let status: GeotagActivityStatus
+    let state: GeotagActivityAttributes.ContentState
     let isAOD: Bool
 
-    private var tint: Color { ActivityPalette.tint(for: status) }
+    private var tint: Color { state.displayTint }
 
     var body: some View {
         HStack(spacing: 5) {
@@ -298,7 +305,7 @@ private struct StatusBadgeView: View {
                     .frame(width: 6, height: 6)
             }
 
-            Text(status.label)
+            Text(state.displayLabel)
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
         }
@@ -371,13 +378,7 @@ private struct FreshnessMetaView: View {
     private var freshnessLabel: some View {
         if state.status == .ready {
             if let last = state.lastSync {
-                if Date().timeIntervalSince(last) < 15 {
-                    Text("Live")
-                } else {
-                    Text(last, style: .relative)
-                }
-            } else {
-                Text("Live")
+                Text(last, style: .relative)
             }
         } else if let last = state.lastSync {
             Text(last, style: .relative)

@@ -14,6 +14,7 @@ struct GeoMapDetailView: View {
     let location: CLLocation
     let placeName: String?
     let cameraName: String?
+    let sent: CLLocationCoordinate2D?
     let isLive: Bool
 
     @Environment(\.dismiss) private var dismiss
@@ -34,6 +35,7 @@ struct GeoMapDetailView: View {
             InteractiveMapView(
                 location: location,
                 cameraName: cameraName,
+                sent: sent,
                 isLive: isLive,
                 styleMode: styleMode,
                 recenterTrigger: recenterTrigger
@@ -91,7 +93,7 @@ struct GeoMapDetailView: View {
                         Circle()
                             .fill(isLive ? Color.komaActive : Color.secondary)
                             .frame(width: 7, height: 7)
-                        Text(isLive ? "Live EXIF Coordinate" : "Last Tagged Position")
+                        Text(isLive ? "iPhone location" : "Last iPhone location")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
@@ -121,6 +123,11 @@ struct GeoMapDetailView: View {
             }
             .padding(.vertical, 10)
             .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            if let sent {
+                LabeledContent("Last sent", value: String(format: "%.5f°, %.5f°", sent.latitude, sent.longitude))
+                    .font(.caption.monospacedDigit())
+            }
 
             HStack(spacing: 10) {
                 Button {
@@ -203,6 +210,7 @@ struct GeoMapDetailView: View {
 private struct InteractiveMapView: View {
     let location: CLLocation
     let cameraName: String?
+    let sent: CLLocationCoordinate2D?
     let isLive: Bool
     let styleMode: GeoMapDetailView.MapStyleMode
     let recenterTrigger: Int
@@ -212,12 +220,14 @@ private struct InteractiveMapView: View {
     init(
         location: CLLocation,
         cameraName: String?,
+        sent: CLLocationCoordinate2D?,
         isLive: Bool,
         styleMode: GeoMapDetailView.MapStyleMode,
         recenterTrigger: Int
     ) {
         self.location = location
         self.cameraName = cameraName
+        self.sent = sent
         self.isLive = isLive
         self.styleMode = styleMode
         self.recenterTrigger = recenterTrigger
@@ -236,7 +246,13 @@ private struct InteractiveMapView: View {
                     .stroke((isLive ? Color.komaActive : Color.secondary).opacity(0.45), lineWidth: 1)
             }
 
-            Annotation(cameraName ?? "Koma", coordinate: location.coordinate) {
+            if let sent {
+                Annotation("Last sent", coordinate: sent, anchor: .bottom) {
+                    Image(systemName: "camera.fill").padding(6)
+                        .background(.regularMaterial, in: Circle()).padding(.bottom, 14)
+                }
+            }
+            Annotation("iPhone", coordinate: location.coordinate, anchor: .center) {
                 ZStack {
                     Circle()
                         .fill((isLive ? Color.komaActive : Color.secondary).opacity(0.24))
