@@ -133,6 +133,42 @@ struct WirelessTests {
         try await wait { fake.record.goodbyes == 1 }
         #expect(service.remoteItems.isEmpty && service.wifiPhase == .idle)
     }
+
+    @Test(arguments: [false, true])
+    func importWaitsForInFlightWifiThumbnail(selected: Bool) async throws {
+        var behavior = FakeFujiWifiCamera.Behavior()
+        behavior.silentOperations = [PTP.Op.getThumb]
+        let frames = FakeFujiWifiCamera.sampleCard(todayCount: 1, olderCount: 0, jpegBytes: 4096)
+        let fake = FakeFujiWifiCamera(frames: frames, behavior: behavior)
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let log = NetworkLog()
+        let service = PhotoTransferService(network: log.network(port))
+        defer { service.disconnectCamera() }
+        service.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { !service.wifiPhase.isBusy }
+        let item = try #require(service.remoteItems.first)
+        service.loadThumbnailIfNeeded(for: item)
+        try await wait { fake.record.commands.last?.op == PTP.Op.getThumb }
+        let commands = fake.record.commands
+
+        if selected {
+            service.toggleSelection(item)
+            service.downloadSelected()
+        } else {
+            service.importNew(todayOnly: false)
+        }
+
+        // The camera leaves GetThumb pending. Give an accidental cancellation
+        // time to trigger a reconnect, well before the transport's read timeout.
+        try await Task.sleep(for: .seconds(1))
+        #expect(service.isImporting)
+        #expect(fake.record.commands == commands)
+        #expect(log.events == ["join"])
+
+        service.disconnectCamera()
+        try await wait { !service.isImporting && log.events == ["join", "leave"] }
+    }
 }
 
 extension WirelessTests {

@@ -368,11 +368,10 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
-    private func pauseThumbnailLoading() async {
-        thumbnailTask?.cancel()
-        let pending = thumbnailTask
-        thumbnailTask = nil
-        await pending?.value
+    private func finishInFlightThumbnail() async {
+        // isImporting prevents the queue from starting another thumbnail. Cancelling
+        // the current PTP/IP request would close the connection needed for import.
+        await thumbnailTask?.value
     }
 
     private func clearThumbnailQueue() {
@@ -437,7 +436,7 @@ final class PhotoTransferService: ObservableObject {
 
         activeTask = Task { [weak self] in
             guard let self else { return }
-            await self.pauseThumbnailLoading()
+            await self.finishInFlightThumbnail()
             defer {
                 self.importRoute = nil
                 self.isImporting = false
@@ -465,8 +464,6 @@ final class PhotoTransferService: ObservableObject {
         downloadProgress = 0
         currentFileLabel = nil
 
-        let cachedThumbs = thumbnails
-        let subset = SelectedItemsPhotoSource(wrapping: source, items: items, cachedThumbnails: cachedThumbs)
         let opts = ImportOptions(
             since: nil,
             thumbnails: true,
@@ -479,7 +476,8 @@ final class PhotoTransferService: ObservableObject {
 
         activeTask = Task { [weak self] in
             guard let self else { return }
-            await self.pauseThumbnailLoading()
+            await self.finishInFlightThumbnail()
+            let subset = SelectedItemsPhotoSource(wrapping: source, items: items, cachedThumbnails: self.thumbnails)
             let scoped = folder?.startAccessingSecurityScopedResource() == true
             defer {
                 if scoped { folder?.stopAccessingSecurityScopedResource() }
