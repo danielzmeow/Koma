@@ -356,14 +356,14 @@ private struct MacTransferView: View {
                 onRevealInFinder: { MacLibraryActions.reveal([frame.primary.url]) },
                 onDelete: { confirmDeletion(of: [frame]) }
             )
-            .background(Color(nsColor: .windowBackgroundColor))
+            .id(frame.id)
         } else {
             ContentUnavailableView(
                 "No Selection",
                 systemImage: "photo",
                 description: Text("Select a photograph to inspect exposure and Fujifilm recipe details.")
             )
-            .background(Color(nsColor: .windowBackgroundColor))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
