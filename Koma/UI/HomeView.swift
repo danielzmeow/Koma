@@ -473,10 +473,16 @@ struct HomeView: View {
             let sentAge = model.camera.lastSyncDate.map { max(0, ctx.date.timeIntervalSince($0)) }
             let blink = Int(ctx.date.timeIntervalSince1970) % 2 == 0
             HStack(spacing: 5) {
-                Circle()
-                    .fill(fresh ? Color.komaActive : Color.komaWaiting)
-                    .frame(width: 7, height: 7)
-                    .opacity(fresh && !blink ? 0.35 : 1)
+                if !isOffline && quality == .stationary {
+                    Image(systemName: "leaf.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Circle()
+                        .fill(fresh ? Color.komaActive : Color.komaWaiting)
+                        .frame(width: 7, height: 7)
+                        .opacity(fresh && !blink ? 0.35 : 1)
+                }
                 Text(isOffline ? Self.shortAge(age) : fresh ? "↑ " + Self.shortAge(sentAge ?? 0) : quality.label)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()

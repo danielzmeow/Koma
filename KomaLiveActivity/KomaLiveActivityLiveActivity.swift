@@ -20,22 +20,34 @@ struct GeotagLiveActivityWithSmartStack: Widget {
 }
 
 private extension GeotagActivityAttributes.ContentState {
-    var gpsWarning: Bool {
-        status == .ready && GPSQuality(sync: lastSync, accuracy: horizontalAccuracy) != .tagging
+    func displayQuality(isStale: Bool) -> GPSQuality? {
+        guard status == .ready else { return nil }
+        return isStale && lastSync != nil ? .stale : gpsQuality()
     }
-    var displayTint: Color { gpsWarning ? ActivityPalette.waiting : ActivityPalette.tint(for: status) }
+
+    func displayTint(for quality: GPSQuality?) -> Color {
+        if quality == .stationary { return ActivityPalette.muted }
+        if quality?.isWarning == true { return ActivityPalette.waiting }
+        return ActivityPalette.tint(for: status)
+    }
 }
 
 private enum GeotagLiveActivityConfiguration {
     static func make() -> some WidgetConfiguration {
         ActivityConfiguration(for: GeotagActivityAttributes.self) { context in
-            AdaptiveLockScreenBanner(state: context.state)
+            AdaptiveLockScreenBanner(
+                state: context.state,
+                quality: context.state.displayQuality(isStale: context.isStale)
+            )
                 .widgetURL(URL(string: "koma://camera"))
                 .activityBackgroundTint(ActivityPalette.adaptiveBannerTint)
                 .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
             let state = context.state
-            let tint = state.displayTint
+            let quality = state.displayQuality(isStale: context.isStale)
+            let tint = state.displayTint(for: quality)
+            let symbol = quality == .stationary ? "leaf.fill"
+                : quality?.isWarning == true ? "location.slash" : state.status.symbolName
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -48,7 +60,7 @@ private enum GeotagLiveActivityConfiguration {
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    StatusBadgeView(state: state, isAOD: false)
+                    StatusBadgeView(state: state, quality: quality, isAOD: false)
                         .padding(.trailing, 2)
                 }
 
@@ -92,11 +104,12 @@ private enum GeotagLiveActivityConfiguration {
                     .padding(.bottom, 6)
                 }
             } compactLeading: {
-                Image(systemName: state.gpsWarning ? "location.slash" : state.status.symbolName)
+                Image(systemName: symbol)
+                    .accessibilityLabel(quality?.label ?? state.status.label)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(tint)
             } compactTrailing: {
-                if let badge = state.gpsWarning ? "GPS" : state.status.compactBadge {
+                if let badge = quality?.isWarning == true ? "GPS" : state.status.compactBadge {
                     Text(badge)
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(tint)
@@ -109,7 +122,8 @@ private enum GeotagLiveActivityConfiguration {
                         .minimumScaleFactor(0.75)
                 }
             } minimal: {
-                Image(systemName: state.gpsWarning ? "location.slash" : state.status.symbolName)
+                Image(systemName: symbol)
+                    .accessibilityLabel(quality?.label ?? state.status.label)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(tint)
             }
@@ -124,13 +138,14 @@ private enum GeotagLiveActivityConfiguration {
 private struct AdaptiveLockScreenBanner: View {
     @Environment(\.activityFamily) private var family
     let state: GeotagActivityAttributes.ContentState
+    let quality: GPSQuality?
 
     var body: some View {
         switch family {
         case .small:
-            SmallActivityBannerView(state: state)
+            SmallActivityBannerView(state: state, quality: quality)
         default:
-            LockScreenBannerView(state: state)
+            LockScreenBannerView(state: state, quality: quality)
         }
     }
 }
@@ -141,9 +156,10 @@ private struct LockScreenBannerView: View {
     @Environment(\.isLuminanceReduced) private var isAOD
     @Environment(\.colorScheme) private var colorScheme
     let state: GeotagActivityAttributes.ContentState
+    let quality: GPSQuality?
 
     private var tint: Color {
-        isAOD ? Color.primary.opacity(0.65) : state.displayTint
+        isAOD ? Color.primary.opacity(0.65) : state.displayTint(for: quality)
     }
 
     var body: some View {
@@ -158,7 +174,7 @@ private struct LockScreenBannerView: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 7) {
-                    StatusBadgeView(state: state, isAOD: isAOD)
+                    StatusBadgeView(state: state, quality: quality, isAOD: isAOD)
                     if !isAOD {
                         ToggleActionButton(
                             status: state.status,
@@ -208,8 +224,9 @@ private struct LockScreenBannerView: View {
 
 private struct SmallActivityBannerView: View {
     let state: GeotagActivityAttributes.ContentState
+    let quality: GPSQuality?
 
-    private var tint: Color { state.displayTint }
+    private var tint: Color { state.displayTint(for: quality) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -225,7 +242,7 @@ private struct SmallActivityBannerView: View {
                     Circle()
                         .fill(tint)
                         .frame(width: 6, height: 6)
-                    Text(state.displayLabel)
+                    Text(quality?.label ?? state.status.label)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tint)
                 }
@@ -289,9 +306,10 @@ private struct CameraIdentityRow: View {
 
 private struct StatusBadgeView: View {
     let state: GeotagActivityAttributes.ContentState
+    let quality: GPSQuality?
     let isAOD: Bool
 
-    private var tint: Color { state.displayTint }
+    private var tint: Color { state.displayTint(for: quality) }
 
     var body: some View {
         HStack(spacing: 5) {
@@ -305,7 +323,7 @@ private struct StatusBadgeView: View {
                     .frame(width: 6, height: 6)
             }
 
-            Text(state.displayLabel)
+            Text(quality?.label ?? state.status.label)
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
         }
@@ -376,12 +394,8 @@ private struct FreshnessMetaView: View {
 
     @ViewBuilder
     private var freshnessLabel: some View {
-        if state.status == .ready {
-            if let last = state.lastSync {
-                Text(last, style: .relative)
-            }
-        } else if let last = state.lastSync {
-            Text(last, style: .relative)
+        if let measuredAt = state.fixTimestamp ?? state.lastSync {
+            Text(measuredAt, style: .relative)
         }
     }
 }

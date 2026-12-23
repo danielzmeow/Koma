@@ -9,6 +9,7 @@
 
 import Combine
 import CoreLocation
+import CoreMotion
 import Foundation
 import UIKit
 
@@ -71,6 +72,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     @Published private(set) var authorization: CLAuthorizationStatus
     /// Human-readable place name for the current fix (reverse-geocoded).
     @Published private(set) var placeName: String?
+    /// Next GPS acquisition planned for a stationary background session.
+    @Published private(set) var stationaryUntil: Date?
+    private(set) var stationaryFixDate: Date?
 
     /// True while a geotag-capable camera session is active (even if GPS is sleeping between requests).
     private(set) var isArmed = false
@@ -94,6 +98,11 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private let isInBackground: @MainActor () -> Bool
     private let now: () -> Date
     private let sleep: @MainActor (Duration) async throws -> Void
+    private let motionSource: (any GeotagMotionSource)?
+    private let isApplicationActive: @MainActor () -> Bool
+    private var fixSchedule = GeotagFixSchedule()
+    private var motionObservationID: UUID?
+    private var motionObservationRequestedAt: Date?
     private var appInBackground: Bool
     private var backgroundSession: Any?
     private var anchor: CLLocation?
@@ -154,6 +163,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private var namedLocation: CLLocation?
     private var geocodeRequestID: UUID?
     var hasRunningLiveActivity: () -> Bool = { false }
+    var hasAcknowledgedStationaryFix: (Date) -> Bool = { _ in false }
 
     /// Called on every fresh fix (main actor).
     var onLocation: ((CLLocation) -> Void)?
@@ -169,7 +179,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         isInBackground: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .background },
         now: @escaping () -> Date = { Date() },
         sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        initialAuthorization: CLAuthorizationStatus? = nil
+        initialAuthorization: CLAuthorizationStatus? = nil,
+        motionSource: (any GeotagMotionSource)? = nil,
+        isApplicationActive: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
     ) {
         self.cacheFreshness = cacheFreshness
         self.targetAccuracy = targetAccuracy
@@ -179,6 +191,8 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         self.isInBackground = isInBackground
         self.now = now
         self.sleep = sleep
+        self.motionSource = motionSource ?? (initialAuthorization == nil ? SystemGeotagMotionSource() : nil)
+        self.isApplicationActive = isApplicationActive
         self.appInBackground = isInBackground()
         authorization = initialAuthorization ?? manager.authorizationStatus
         super.init()
@@ -229,16 +243,16 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// True when the last delivered fix is still fresh and accurate enough to
     /// answer a background camera request without waking the GPS radio.
     func hasFreshCachedFix(at referenceDate: Date? = nil) -> Bool {
-        guard let location else { return false }
-        return isUsableBackgroundFix(location, at: referenceDate ?? now())
+        guard let location, fixSchedule.accepts(location) else { return false }
+        return isUsableCameraCache(location, at: referenceDate ?? now())
             && location.horizontalAccuracy <= targetAccuracy
     }
 
     var cameraLocation: CLLocation? {
-        guard let location else { return nil }
+        guard let location, fixSchedule.accepts(location) else { return nil }
         let current = now()
         if appInBackground {
-            return isUsableBackgroundFix(location, at: current) ? location : nil
+            return isUsableCameraCache(location, at: current) ? location : nil
         }
         guard location.horizontalAccuracy >= 0,
               abs(location.timestamp.timeIntervalSince(current)) < 30 else { return nil }
@@ -251,6 +265,11 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
             && abs(fix.timestamp.timeIntervalSince(date)) < cacheFreshness
     }
 
+    private func isUsableCameraCache(_ fix: CLLocation, at date: Date) -> Bool {
+        isUsableBackgroundFix(fix, at: date)
+            && abs(fix.timestamp.timeIntervalSince(date)) < fixSchedule.maximumCacheAge(cacheFreshness, at: date)
+    }
+
     /// Arm location delivery for an active geotag-capable camera connection.
     /// In the foreground, GPS streams live updates. In the background, GPS stays
     /// off except for short one-shot acquisitions when the camera needs a fresh fix.
@@ -259,6 +278,11 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     func start() {
         guard !isArmed else { return }
         isArmed = true
+        let current = now()
+        if motionSource?.authorization == .authorized {
+            fixSchedule.requireFreshFix(at: current)
+        }
+        refreshMotionIfNeeded(at: current)
         if appInBackground {
             if hasFreshCachedFix() {
                 syncBackgroundLocationPolicy()
@@ -276,17 +300,27 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     @discardableResult
     func requestFixForCamera() -> Bool {
         guard isArmed else { return false }
+        let current = now()
+        refreshMotionIfNeeded(at: current)
         if !appInBackground {
             beginForegroundUpdates(reason: nil)
             return cameraLocation != nil
         }
         backgroundCameraRequests += 1
         backgroundDiagnosticsChanged = true
-        let cacheHit = hasFreshCachedFix()
+        if !fixSchedule.hasCurrentObservation(at: current) {
+            setStationaryRest(nil, fixDate: nil)
+        }
+        let cacheHit = hasFreshCachedFix(at: current)
         if cacheHit {
             backgroundCacheHits += 1
         } else {
-            beginBackgroundAcquisition(reason: "camera request")
+            let isBeforeScheduledWake = stationaryUntil.map { current < $0 } ?? false
+            let canRest = isBeforeScheduledWake && stationaryFixDate.map(hasAcknowledgedStationaryFix) == true
+            if !canRest {
+                if isBeforeScheduledWake { setStationaryRest(nil, fixDate: nil) }
+                beginBackgroundAcquisition(reason: "camera request")
+            }
         }
         if backgroundCameraRequests.isMultiple(of: 20) {
             logBackgroundDiagnostics()
@@ -297,6 +331,8 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     func stop() {
         cancelReverseGeocode()
         isArmed = false
+        stopMotionObservation()
+        fixSchedule = GeotagFixSchedule()
         let current = now()
         if isAwaitingBackgroundFix {
             // Reconnects should not immediately restart an interrupted acquisition.
@@ -310,6 +346,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     func handleWillEnterForeground() {
         appInBackground = false
+        setStationaryRest(nil, fixDate: nil)
         if isArmed {
             beginForegroundUpdates(reason: "foreground")
         } else {
@@ -320,6 +357,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     func handleDidBecomeActive() {
         appInBackground = false
         if isArmed {
+            refreshMotionIfNeeded(at: now())
             beginForegroundUpdates(reason: "foreground")
         } else {
             syncBackgroundLocationPolicy()
@@ -335,9 +373,12 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
             syncBackgroundLocationPolicy()
             return
         }
+        let current = now()
+        refreshMotionIfNeeded(at: current)
         if isAwaitingBackgroundFix {
             syncBackgroundLocationPolicy()
-        } else if hasFreshCachedFix() {
+        } else if hasFreshCachedFix(at: current) {
+            updateStationaryRest(from: location, at: current)
             sleepUpdates(reason: "background idle")
         } else if isUpdating {
             beginBackgroundAcquisition(reason: nil)
@@ -428,7 +469,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     private func finishBackgroundAcquisition(with candidate: CLLocation?) {
         let current = now()
-        let fix = candidate.flatMap { isUsableBackgroundFix($0, at: current) ? $0 : nil }
+        let fix = candidate.flatMap {
+            isUsableCameraCache($0, at: current) && fixSchedule.accepts($0) ? $0 : nil
+        }
         if let fix, fix.horizontalAccuracy <= targetAccuracy {
             resetBackgroundCooldown()
         } else {
@@ -436,7 +479,13 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         }
         endBackgroundAcquisition(at: current)
         sleepUpdates(reason: fix == nil ? "no fix" : "fix delivered")
-        guard let fix else { return }
+        guard let fix else {
+            fixSchedule.discardStableSamples()
+            setStationaryRest(nil, fixDate: nil)
+            return
+        }
+        fixSchedule.record(fix, at: current)
+        updateStationaryRest(from: fix, at: current)
         publishFix(fix)
     }
 
@@ -511,10 +560,69 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         backgroundSession = nil
     }
 
+    // MARK: Motion-assisted background scheduling
+
+    private func refreshMotionIfNeeded(at date: Date) {
+        guard isArmed, isAuthorizedForLocation, let motionSource else { return }
+        switch motionSource.authorization {
+        case .authorized:
+            if let requestedAt = motionObservationRequestedAt,
+               date.timeIntervalSince(requestedAt) < GeotagFixSchedule.observationRefreshInterval {
+                return
+            }
+        case .notDetermined:
+            // Starting activity updates can prompt for permission.
+            guard motionObservationID == nil, !appInBackground, !isInBackground(), isApplicationActive() else { return }
+        default:
+            if motionObservationID != nil { stopMotionObservation() }
+            return
+        }
+
+        let observationID = UUID()
+        motionObservationID = observationID
+        motionObservationRequestedAt = date
+        var isFirstDelivery = true
+        motionSource.observe { [weak self] activity in
+            guard let self, self.motionObservationID == observationID else { return }
+            let observedAt = self.now()
+            // A callback queued across suspension cannot renew the observation by itself.
+            let isCurrentSnapshot = isFirstDelivery
+                && (0..<GeotagFixSchedule.observationLifetime).contains(observedAt.timeIntervalSince(date))
+            isFirstDelivery = false
+            self.fixSchedule.update(activity: activity, observedAt: observedAt, isCurrentSnapshot: isCurrentSnapshot)
+            if self.fixSchedule.stationaryInterval(at: observedAt) == nil {
+                self.setStationaryRest(nil, fixDate: nil)
+            }
+        }
+    }
+
+    private func stopMotionObservation() {
+        if motionObservationID != nil { motionSource?.stop() }
+        motionObservationID = nil
+        motionObservationRequestedAt = nil
+        fixSchedule.loseMotionEvidence()
+        setStationaryRest(nil, fixDate: nil)
+    }
+
+    private func updateStationaryRest(from fix: CLLocation?, at date: Date) {
+        guard let fix, let interval = fixSchedule.stationaryInterval(at: date) else {
+            setStationaryRest(nil, fixDate: nil)
+            return
+        }
+        let deadline = fix.timestamp.addingTimeInterval(interval)
+        setStationaryRest(deadline, fixDate: fix.timestamp)
+    }
+
+    private func setStationaryRest(_ deadline: Date?, fixDate: Date?) {
+        stationaryFixDate = fixDate
+        if stationaryUntil != deadline { stationaryUntil = deadline }
+    }
+
     // MARK: CLLocationManagerDelegate (delivered on the main queue)
 
     func handleAuthorizationChange(_ status: CLAuthorizationStatus) {
         authorization = status
+        if !isAuthorizedForLocation { stopMotionObservation() }
         if status == .denied || status == .restricted {
             location = nil
             placeName = nil
@@ -527,6 +635,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         }
         syncBackgroundLocationPolicy()
         guard isArmed, isAuthorizedForLocation else { return }
+        refreshMotionIfNeeded(at: now())
         if !appInBackground {
             beginForegroundUpdates(reason: nil)
         } else if isAwaitingBackgroundFix, !isUpdating {
@@ -538,16 +647,19 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         let current = now()
         guard isUpdating, latest.horizontalAccuracy >= 0,
               abs(latest.timestamp.timeIntervalSince(current)) < 30 else { return }
+        if !appInBackground { refreshMotionIfNeeded(at: current) }
+        guard fixSchedule.accepts(latest) else { return }
 
         if isAwaitingBackgroundFix {
-            guard isUsableBackgroundFix(latest, at: current) else { return }
+            guard isUsableCameraCache(latest, at: current) else { return }
             if let previous = location, latest.timestamp <= previous.timestamp {
                 return
             }
             if latest.horizontalAccuracy <= targetAccuracy {
                 finishBackgroundAcquisition(with: latest)
             } else {
-                if let previous = bestCandidateFix, isUsableBackgroundFix(previous, at: current),
+                if let previous = bestCandidateFix, fixSchedule.accepts(previous),
+                   isUsableCameraCache(previous, at: current),
                    previous.horizontalAccuracy < latest.horizontalAccuracy {
                     return
                 }
@@ -560,6 +672,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         if latest.horizontalAccuracy <= targetAccuracy {
             resetBackgroundCooldown()
         }
+        fixSchedule.record(latest, at: current)
         adapt(to: latest)
         publishFix(latest)
     }

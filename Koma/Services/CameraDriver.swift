@@ -7,7 +7,7 @@ import FujiKit
 protocol DriverHost: AnyObject {
     var currentLocation: CLLocation? { get }
     var writesSpeed: Bool { get }
-    func driverDidSendGeotag(_ coordinate: CLLocationCoordinate2D)
+    func driverDidSendGeotag(_ location: CLLocation)
     func driverLog(_ message: String)
 }
 

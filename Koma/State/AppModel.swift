@@ -43,6 +43,7 @@ final class AppModel: ObservableObject {
     let studio = CameraStudioService()
     let activityLog = ActivityLogStore()
     private let liveActivity = LiveActivityController()
+    private var stationaryWindow = AcknowledgedStationaryWindow()
 
     @Published private(set) var isDemoMode: Bool = UserDefaults.standard.bool(forKey: AppModel.demoModeKey)
 
@@ -80,6 +81,9 @@ final class AppModel: ObservableObject {
         camera.onLog = { [weak self] line in self?.appendLog(line) }
         location.onLog = { [weak self] line in self?.appendLog(line) }
         location.hasRunningLiveActivity = { [weak self] in self?.liveActivity.isRunning ?? false }
+        location.hasAcknowledgedStationaryFix = { [weak self] date in
+            self?.camera.lastAcknowledgedGeotag.map { $0.fix.timestamp >= date } ?? false
+        }
         transfer.onLog = { [weak self] line in self?.appendLog(line) }
         studio.onLog = { [weak self] line in self?.appendLog(line) }
 
@@ -91,6 +95,12 @@ final class AppModel: ObservableObject {
             self?.refreshLiveActivity()
         }
         location.$placeName
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in Task { @MainActor in self?.refreshLiveActivity() } }
+            .store(in: &cancellables)
+
+        location.$stationaryUntil
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in Task { @MainActor in self?.refreshLiveActivity() } }
@@ -206,66 +216,58 @@ final class AppModel: ObservableObject {
     }
 
     private func startLiveActivity(for paired: PairedCamera) {
-        let coord = liveActivityCoordinate
-        liveActivity.start(
-            cameraName: paired.displayName,
-            modelTitle: CameraAssetCatalog.modelTitle(for: paired),
-            status: activityStatus(for: camera.state),
-            latitude: coord?.latitude,
-            longitude: coord?.longitude,
-            altitude: location.location?.altitude,
-            horizontalAccuracy: validAccuracy,
-            placeName: location.placeName,
-            lastSync: camera.lastSyncDate,
-            syncCount: camera.syncCount
-        )
+        liveActivity.start(liveActivityState(for: paired))
     }
 
     private func adoptLiveActivityIfRunning(for paired: PairedCamera) {
-        let coord = liveActivityCoordinate
-        liveActivity.adoptIfRunning(
-            cameraName: paired.displayName,
-            modelTitle: CameraAssetCatalog.modelTitle(for: paired),
-            status: activityStatus(for: camera.state),
-            latitude: coord?.latitude,
-            longitude: coord?.longitude,
-            altitude: location.location?.altitude,
-            horizontalAccuracy: validAccuracy,
-            placeName: location.placeName,
-            lastSync: camera.lastSyncDate,
-            syncCount: camera.syncCount
-        )
+        liveActivity.adoptIfRunning(liveActivityState(for: paired))
     }
 
     private func refreshLiveActivity(force: Bool = false) {
         guard let paired = camera.pairedCamera else { return }
-        let coord = liveActivityCoordinate
-        liveActivity.update(
+        liveActivity.update(liveActivityState(for: paired), force: force)
+    }
+
+    private func liveActivityState(for paired: PairedCamera) -> GeotagActivityAttributes.ContentState {
+        let acknowledged = camera.lastAcknowledgedGeotag
+        let fix = acknowledged?.fix
+        stationaryWindow.update(
+            plannedUntil: location.stationaryUntil,
+            supportingFixAt: location.stationaryFixDate,
+            acknowledgedFixAt: fix?.timestamp
+        )
+        let placeName: String?
+        if let fix, let current = location.location, fix.distance(from: current) < 300 {
+            placeName = location.placeName
+        } else {
+            placeName = nil
+        }
+
+        return GeotagActivityAttributes.ContentState(
             cameraName: paired.displayName,
             modelTitle: CameraAssetCatalog.modelTitle(for: paired),
             status: activityStatus(for: camera.state),
-            latitude: coord?.latitude,
-            longitude: coord?.longitude,
-            altitude: location.location?.altitude,
-            horizontalAccuracy: validAccuracy,
-            placeName: location.placeName,
-            lastSync: camera.lastSyncDate,
-            syncCount: camera.syncCount,
-            force: force
+            latitude: fix?.coordinate.latitude,
+            longitude: fix?.coordinate.longitude,
+            altitude: fix?.altitude,
+            horizontalAccuracy: fix?.horizontalAccuracy,
+            placeName: placeName,
+            lastSync: acknowledged?.receivedAt,
+            fixTimestamp: fix?.timestamp,
+            stationaryUntil: stationaryWindow.deadline,
+            syncCount: camera.syncCount
         )
     }
 
-    private var liveActivityCoordinate: CLLocationCoordinate2D? {
-        camera.lastSentCoordinate
-    }
-
     func gpsQuality(at date: Date = .now) -> GPSQuality {
-        GPSQuality(sync: camera.lastSyncDate, accuracy: validAccuracy, now: date)
-    }
-
-    private var validAccuracy: Double? {
-        guard let acc = location.location?.horizontalAccuracy, acc > 0 else { return nil }
-        return acc
+        let acknowledged = camera.lastAcknowledgedGeotag
+        return GPSQuality(
+            sync: acknowledged?.receivedAt,
+            fix: acknowledged?.fix.timestamp,
+            accuracy: acknowledged?.fix.horizontalAccuracy,
+            stationaryUntil: stationaryWindow.deadline,
+            now: date
+        )
     }
 
     private func activityStatus(for state: CameraConnectionState) -> GeotagActivityStatus {
@@ -305,18 +307,18 @@ final class AppModel: ObservableObject {
         if enabled {
             location.stop()
             let coord = CLLocationCoordinate2D(latitude: 31.205830, longitude: 121.446120)
+            let demoReceivedAt = Date().addingTimeInterval(-3)
             let loc = CLLocation(
                 coordinate: coord,
                 altitude: 14.2,
                 horizontalAccuracy: 5.0,
                 verticalAccuracy: 4.0,
-                timestamp: Date().addingTimeInterval(-1)
+                timestamp: demoReceivedAt.addingTimeInterval(-1)
             )
             camera.applyDemoState(
                 state: .ready,
                 pairedCamera: Self.demoCamera,
-                lastSyncDate: Date().addingTimeInterval(-3),
-                lastSentCoordinate: coord,
+                lastAcknowledgedGeotag: .init(fix: loc, receivedAt: demoReceivedAt),
                 syncCount: 42,
                 isActive: true
             )
@@ -340,8 +342,7 @@ final class AppModel: ObservableObject {
             camera.applyDemoState(
                 state: saved == nil ? .noCamera : .disconnected,
                 pairedCamera: saved,
-                lastSyncDate: nil,
-                lastSentCoordinate: nil,
+                lastAcknowledgedGeotag: nil,
                 syncCount: 0,
                 isActive: PairedCameraStore.backgroundActive
             )

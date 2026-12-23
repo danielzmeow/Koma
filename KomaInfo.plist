@@ -19,6 +19,8 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Koma connects to your camera's Wi-Fi network over the local network to browse and transfer photos and videos.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Koma uses motion activity to reduce GPS battery use while geotagging photos on your camera.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Koma saves transferred camera photos, videos, and in-camera RAW renders to your Photos library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

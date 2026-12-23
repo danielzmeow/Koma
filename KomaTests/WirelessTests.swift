@@ -681,7 +681,7 @@ private final class GPSHost: DriverHost {
         CLLocation(coordinate: .init(latitude: latitude, longitude: 0), altitude: 0,
                    horizontalAccuracy: 1, verticalAccuracy: 1, timestamp: .now)
     }
-    func driverDidSendGeotag(_ coordinate: CLLocationCoordinate2D) { latitudes.append(coordinate.latitude) }
+    func driverDidSendGeotag(_ location: CLLocation) { latitudes.append(location.coordinate.latitude) }
     func driverLog(_ message: String) { failures += 1 }
 }
 

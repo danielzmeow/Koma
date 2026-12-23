@@ -185,6 +185,16 @@
         }
       }
     },
+    "Stationary" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "静止节能"
+          }
+        }
+      }
+    },
     "Tagging" : {
       "localizations" : {
         "zh-Hans" : {

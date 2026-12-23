@@ -31,6 +31,11 @@ enum CameraConnectionState: Equatable {
 
 @MainActor
 final class GeotagCameraService: NSObject, ObservableObject {
+    struct GeotagAcknowledgement {
+        let fix: CLLocation
+        let receivedAt: Date
+    }
+
     // MARK: Observable state
 
     @Published private(set) var state: CameraConnectionState = .noCamera {
@@ -39,16 +44,16 @@ final class GeotagCameraService: NSObject, ObservableObject {
     @Published private(set) var pairedCamera: PairedCamera? {
         didSet {
             if oldValue?.identifier != pairedCamera?.identifier {
-                lastSyncDate = nil
-                lastSentCoordinate = nil
+                lastAcknowledgedGeotag = nil
                 syncCount = 0
             }
         }
     }
     @Published private(set) var discoveredCameras: [DiscoveredCamera] = []
     @Published private(set) var isScanningForPairing = false
-    @Published private(set) var lastSyncDate: Date?
-    @Published private(set) var lastSentCoordinate: CLLocationCoordinate2D?
+    @Published private(set) var lastAcknowledgedGeotag: GeotagAcknowledgement?
+    var lastSyncDate: Date? { lastAcknowledgedGeotag?.receivedAt }
+    var lastSentCoordinate: CLLocationCoordinate2D? { lastAcknowledgedGeotag?.fix.coordinate }
     @Published private(set) var syncCount = 0
     @Published private(set) var batteryPercent: Int?
     @Published private(set) var firmwareVersion: String?
@@ -140,8 +145,6 @@ final class GeotagCameraService: NSObject, ObservableObject {
         if central?.state != .poweredOn {
             pairedCamera = camera
             state = .ready
-            lastSyncDate = Date()
-            syncCount = 1
             onPaired?()
             return
         }
@@ -390,7 +393,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
         }
         failedAttempts = 0
         registration = session
-        lastSyncDate = nil
+        lastAcknowledgedGeotag = nil
         pendingLocationRequest = session.supportsGeotag
         state = .ready
         geotagAvailable = session.supportsGeotag
@@ -444,10 +447,9 @@ extension GeotagCameraService: DriverHost {
     var currentLocation: CLLocation? { locationProvider?() }
     var writesSpeed: Bool { PairedCameraStore.writesSpeed }
 
-    func driverDidSendGeotag(_ coordinate: CLLocationCoordinate2D) {
+    func driverDidSendGeotag(_ location: CLLocation) {
         guard state == .ready, geotagAvailable else { return }
-        lastSyncDate = Date()
-        lastSentCoordinate = coordinate
+        lastAcknowledgedGeotag = GeotagAcknowledgement(fix: location, receivedAt: .now)
         syncCount += 1
         log("Geotag acknowledged.")
     }
@@ -621,8 +623,7 @@ extension GeotagCameraService {
     func applyDemoState(
         state: CameraConnectionState,
         pairedCamera: PairedCamera?,
-        lastSyncDate: Date?,
-        lastSentCoordinate: CLLocationCoordinate2D?,
+        lastAcknowledgedGeotag: GeotagAcknowledgement?,
         syncCount: Int,
         isActive: Bool
     ) {
@@ -637,8 +638,7 @@ extension GeotagCameraService {
         connectionError = nil
         self.state = state
         self.pairedCamera = pairedCamera
-        self.lastSyncDate = lastSyncDate
-        self.lastSentCoordinate = lastSentCoordinate
+        self.lastAcknowledgedGeotag = lastAcknowledgedGeotag
         self.syncCount = syncCount
         self.isActive = isActive
     }

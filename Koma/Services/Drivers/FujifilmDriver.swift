@@ -41,7 +41,7 @@ final class FujifilmDriver {
         pending = Task { [weak self, link] in
             do {
                 try await link.write(FujiBLE.locationFix, packet)
-                self?.host?.driverDidSendGeotag(location.coordinate)
+                self?.host?.driverDidSendGeotag(location)
             } catch {
                 self?.host?.driverLog("Geotag write failed: \(error)")
             }

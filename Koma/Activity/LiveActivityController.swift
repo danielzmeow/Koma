@@ -14,85 +14,15 @@ final class LiveActivityController {
 
     var isRunning: Bool { session.isRunning }
 
-    func start(
-        cameraName: String,
-        modelTitle: String? = nil,
-        status: GeotagActivityStatus = .searching,
-        latitude: Double? = nil,
-        longitude: Double? = nil,
-        altitude: Double? = nil,
-        horizontalAccuracy: Double? = nil,
-        placeName: String? = nil,
-        lastSync: Date? = nil,
-        syncCount: Int = 0
-    ) {
-        let state = GeotagActivityAttributes.ContentState(
-            cameraName: cameraName,
-            modelTitle: modelTitle,
-            status: status,
-            latitude: latitude,
-            longitude: longitude,
-            altitude: altitude,
-            horizontalAccuracy: horizontalAccuracy,
-            placeName: placeName,
-            lastSync: lastSync,
-            syncCount: syncCount
-        )
+    func start(_ state: GeotagActivityAttributes.ContentState) {
         session.start(initialState: state)
     }
 
-    func adoptIfRunning(
-        cameraName: String,
-        modelTitle: String? = nil,
-        status: GeotagActivityStatus,
-        latitude: Double? = nil,
-        longitude: Double? = nil,
-        altitude: Double? = nil,
-        horizontalAccuracy: Double? = nil,
-        placeName: String? = nil,
-        lastSync: Date? = nil,
-        syncCount: Int = 0
-    ) {
-        let state = GeotagActivityAttributes.ContentState(
-            cameraName: cameraName,
-            modelTitle: modelTitle,
-            status: status,
-            latitude: latitude,
-            longitude: longitude,
-            altitude: altitude,
-            horizontalAccuracy: horizontalAccuracy,
-            placeName: placeName,
-            lastSync: lastSync,
-            syncCount: syncCount
-        )
+    func adoptIfRunning(_ state: GeotagActivityAttributes.ContentState) {
         session.adoptIfRunning(state: state)
     }
 
-    func update(
-        cameraName: String,
-        modelTitle: String? = nil,
-        status: GeotagActivityStatus,
-        latitude: Double?,
-        longitude: Double?,
-        altitude: Double?,
-        horizontalAccuracy: Double?,
-        placeName: String?,
-        lastSync: Date?,
-        syncCount: Int,
-        force: Bool = false
-    ) {
-        let state = GeotagActivityAttributes.ContentState(
-            cameraName: cameraName,
-            modelTitle: modelTitle,
-            status: status,
-            latitude: latitude,
-            longitude: longitude,
-            altitude: altitude,
-            horizontalAccuracy: horizontalAccuracy,
-            placeName: placeName,
-            lastSync: lastSync,
-            syncCount: syncCount
-        )
+    func update(_ state: GeotagActivityAttributes.ContentState, force: Bool = false) {
         session.update(state, force: force)
     }
 
@@ -293,6 +223,7 @@ private final class LiveActivitySession {
             || old.modelTitle != new.modelTitle
             || old.placeName != new.placeName
             || old.hasCoordinates != new.hasCoordinates
+            || old.stationaryUntil != new.stationaryUntil
     }
 
     private func staleDate(for state: GeotagActivityAttributes.ContentState) -> Date? {
@@ -300,7 +231,7 @@ private final class LiveActivitySession {
         case .disconnected:
             return (state.lastSync ?? Date()).addingTimeInterval(120)
         case .ready:
-            return state.lastSync?.addingTimeInterval(60)
+            return state.gpsStaleDate
         case .searching, .connecting, .bluetoothOff, .unauthorized, .paused:
             return nil
         }

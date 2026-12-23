@@ -9,22 +9,58 @@
 import ActivityKit
 import Foundation
 
-nonisolated enum GPSQuality {
-    case waiting, stale, imprecise, tagging
+nonisolated enum GPSQuality: Equatable {
+    case waiting, stationary, stale, imprecise, tagging
 
-    init(sync: Date?, accuracy: Double?, now: Date = .now) {
-        guard let sync else { self = .waiting; return }
-        if now.timeIntervalSince(sync) >= 60 { self = .stale }
+    static let freshnessLimit: TimeInterval = 60
+    // Allow time for the next camera request, fix acquisition, and ATT acknowledgement.
+    static let stationaryGrace: TimeInterval = 25
+
+    init(sync: Date?, fix: Date?, accuracy: Double?, stationaryUntil: Date?, now: Date = .now) {
+        guard let deadline = Self.staleDate(sync: sync, fix: fix, stationaryUntil: stationaryUntil) else {
+            self = .waiting
+            return
+        }
+        if now >= deadline { self = .stale }
+        else if stationaryUntil != nil { self = .stationary }
         else if let accuracy, accuracy > 50 { self = .imprecise }
         else { self = .tagging }
+    }
+
+    static func staleDate(sync: Date?, fix: Date?, stationaryUntil: Date?) -> Date? {
+        guard let sync else { return nil }
+        if let stationaryUntil {
+            return stationaryUntil.addingTimeInterval(stationaryGrace)
+        }
+        return min(fix ?? sync, sync).addingTimeInterval(freshnessLimit)
+    }
+
+    var isWarning: Bool {
+        self != .tagging && self != .stationary
     }
 
     var label: String {
         switch self {
         case .waiting: String(localized: "Waiting for GPS")
+        case .stationary: String(localized: "Stationary")
         case .stale: String(localized: "GPS Stale")
         case .imprecise: String(localized: "Low Accuracy")
         case .tagging: String(localized: "Tagging")
+        }
+    }
+}
+
+nonisolated struct AcknowledgedStationaryWindow {
+    private(set) var deadline: Date?
+
+    mutating func update(plannedUntil: Date?, supportingFixAt: Date?, acknowledgedFixAt: Date?) {
+        guard let plannedUntil, let supportingFixAt, let acknowledgedFixAt else {
+            deadline = nil
+            return
+        }
+        // A new rest cannot extend the display deadline until the camera has its fix.
+        if acknowledgedFixAt >= supportingFixAt {
+            deadline = plannedUntil
         }
     }
 }
@@ -119,6 +155,8 @@ public nonisolated struct GeotagActivityAttributes: ActivityAttributes, Sendable
         public var horizontalAccuracy: Double?
         public var placeName: String?
         public var lastSync: Date?
+        public var fixTimestamp: Date?
+        public var stationaryUntil: Date?
         public var syncCount: Int
 
         public init(
@@ -131,6 +169,8 @@ public nonisolated struct GeotagActivityAttributes: ActivityAttributes, Sendable
             horizontalAccuracy: Double? = nil,
             placeName: String? = nil,
             lastSync: Date? = nil,
+            fixTimestamp: Date? = nil,
+            stationaryUntil: Date? = nil,
             syncCount: Int = 0
         ) {
             self.cameraName = cameraName
@@ -142,11 +182,23 @@ public nonisolated struct GeotagActivityAttributes: ActivityAttributes, Sendable
             self.horizontalAccuracy = horizontalAccuracy
             self.placeName = placeName
             self.lastSync = lastSync
+            self.fixTimestamp = fixTimestamp
+            self.stationaryUntil = stationaryUntil
             self.syncCount = syncCount
         }
 
-        var displayLabel: String {
-            status == .ready ? GPSQuality(sync: lastSync, accuracy: horizontalAccuracy).label : status.label
+        func gpsQuality(at date: Date = .now) -> GPSQuality {
+            GPSQuality(
+                sync: lastSync,
+                fix: fixTimestamp,
+                accuracy: horizontalAccuracy,
+                stationaryUntil: stationaryUntil,
+                now: date
+            )
+        }
+
+        var gpsStaleDate: Date? {
+            GPSQuality.staleDate(sync: lastSync, fix: fixTimestamp, stationaryUntil: stationaryUntil)
         }
 
         public var isConnected: Bool { status == .ready }
