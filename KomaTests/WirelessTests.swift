@@ -66,7 +66,7 @@ struct WirelessTests {
         let time = Date(timeIntervalSince1970: 0)
         let fix = CLLocation(coordinate: .init(latitude: 1, longitude: -1), altitude: -3,
                              horizontalAccuracy: 1, verticalAccuracy: 1, course: 0, speed: 1.25, timestamp: time)
-        let bytes = try #require(FujifilmDriver.packet(for: fix, writesSpeed: true, now: time.addingTimeInterval(5)))
+        let bytes = try #require(FujifilmDriver.packet(for: fix, writesSpeed: true, now: time.addingTimeInterval(29.9)))
         #expect(bytes == Data([0x80, 0x96, 0x98, 0, 0x80, 0x69, 0x67, 0xff, 0xfd, 0xff, 0xff, 0xff,
                                125, 0, 0, 0, 0xb2, 7, 1, 1, 0, 0, 0]))
         let off = try #require(FujifilmDriver.packet(for: fix, writesSpeed: false, now: time))
@@ -361,19 +361,21 @@ extension WirelessTests {
 
     @Test func backgroundGPSAcquiresOneShotReusesFreshCacheAndSleepsImmediately() async throws {
         var currentTime = Date(timeIntervalSince1970: 1_700_000_000)
-        var systemReportsBackground = false
+        let firstFixTime = currentTime
         var delivered: [CLLocation] = []
         var logs: [String] = []
 
+        let environment = AcquisitionEnvironment()
         let service = LocationService(
-            cacheFreshness: 25,
-            targetAccuracy: 65,
-            refinementGrace: .milliseconds(50),
-            acquisitionTimeout: .milliseconds(120),
-            isInBackground: { systemReportsBackground },
+            isInBackground: { environment.systemReportsBackground },
             now: { currentTime },
+            sleep: { try await environment.sleep($0) },
             initialAuthorization: .authorizedAlways
         )
+        defer {
+            service.stop()
+            environment.finishAll()
+        }
         service.onLocation = { delivered.append($0) }
         service.onLog = { logs.append($0) }
 
@@ -398,68 +400,196 @@ extension WirelessTests {
         #expect(delivered.count == 1)
 
         // Entering background with a fresh fix immediately puts GPS to sleep (0s wait).
-        systemReportsBackground = true
+        environment.systemReportsBackground = true
         service.handleDidEnterBackground()
         #expect(service.isArmed && !service.isUpdating && !service.isAwaitingBackgroundFix)
         #expect(logs.last == "GPS paused (background idle).")
 
-        // Camera polls at +10s and +20s: answered from fresh cache without waking GPS!
         currentTime = currentTime.addingTimeInterval(10)
         #expect(service.requestFixForCamera())
         #expect(!service.isUpdating)
         currentTime = currentTime.addingTimeInterval(10)
         #expect(service.requestFixForCamera())
         #expect(!service.isUpdating)
+        #expect(service.location?.timestamp == firstFixTime)
+        #expect(service.cameraLocation?.timestamp == firstFixTime)
 
-        // Camera polls at +30s: cache expired (>= 25s), wakes GPS for one-shot fix.
-        currentTime = currentTime.addingTimeInterval(10)
+        currentTime = firstFixTime.addingTimeInterval(25)
         #expect(!service.requestFixForCamera())
+        #expect(service.cameraLocation == nil)
         #expect(service.isUpdating && service.isAwaitingBackgroundFix)
         #expect(logs.last == "GPS resumed (camera request).")
+        try await wait { environment.pending == [.seconds(5)] }
 
-        // Stale system-cached callback (>= 25s old) must be ignored during acquisition.
-        service.handleLocationUpdate(makeFix(lat: 31.20, age: 26))
+        service.handleLocationUpdate(makeFix(lat: 31.20, age: 25))
         #expect(service.isUpdating && delivered.count == 1)
 
-        // Fresh tight fix delivers and immediately turns GPS back off.
-        service.handleLocationUpdate(makeFix(lat: 31.21, accuracy: 10, age: 0))
+        currentTime = currentTime.addingTimeInterval(1)
+        let accurateFix = makeFix(lat: 31.21, accuracy: 65, age: 0.5)
+        service.handleLocationUpdate(accurateFix)
         #expect(delivered.count == 2)
         #expect(delivered.last?.coordinate.latitude == 31.21)
+        #expect(service.location?.timestamp == accurateFix.timestamp)
         #expect(service.isArmed && !service.isUpdating && !service.isAwaitingBackgroundFix)
         #expect(logs.last == "GPS paused (fix delivered).")
+        environment.finishAll()
 
-        // Coarse fix waits briefly for refinement, then delivers candidate and sleeps.
         currentTime = currentTime.addingTimeInterval(30)
         #expect(!service.requestFixForCamera())
         #expect(service.isUpdating)
         service.handleLocationUpdate(makeFix(lat: 31.22, accuracy: 150, age: 0))
         #expect(service.isUpdating && delivered.count == 2)
+        try await wait { environment.pending.count == 2 }
+        #expect(environment.pending.contains(.seconds(5)))
+        #expect(environment.pending.contains(.seconds(2)))
+        currentTime = currentTime.addingTimeInterval(2)
+        try environment.finish(.seconds(2))
         try await wait { !service.isUpdating }
         #expect(delivered.count == 3)
         #expect(delivered.last?.coordinate.latitude == 31.22)
         #expect(logs.last == "GPS paused (fix delivered).")
+        environment.finishAll()
 
-        // No-fix acquisition times out cleanly so GPS never gets stuck on in background.
         currentTime = currentTime.addingTimeInterval(30)
         #expect(!service.requestFixForCamera())
         #expect(service.isUpdating)
+        service.handleLocationUpdate(makeFix(lat: 31.23, accuracy: 150.01))
+        try await wait { !environment.pending.isEmpty }
+        #expect(environment.pending == [.seconds(5)])
+        currentTime = currentTime.addingTimeInterval(5)
+        try environment.finish(.seconds(5))
         try await wait { !service.isUpdating }
         #expect(service.isArmed && !service.isUpdating && !service.isAwaitingBackgroundFix)
+        #expect(delivered.count == 3)
         #expect(logs.last == "GPS paused (no fix).")
+        #expect(service.backgroundCameraRequests == 5)
+        #expect(service.backgroundCacheHits == 2)
+        #expect(service.backgroundAcquisitionCount == 3)
+        #expect(service.backgroundAcquisitionActiveDuration == 8)
 
         // Returning to foreground while UIKit still reports `.background` must wake GPS
         // and stay in foreground mode (no background sleep).
         service.handleWillEnterForeground()
         #expect(service.isUpdating && !service.isAwaitingBackgroundFix)
-        systemReportsBackground = false
+        environment.systemReportsBackground = false
         service.handleDidBecomeActive()
         #expect(service.isUpdating && !service.isAwaitingBackgroundFix)
 
         // Stopping disarms completely.
         service.stop()
+        #expect(logs.last?.hasPrefix("Background GPS • 3 acquisitions") == true)
+        #expect(logs.last?.contains("cache 2/5") == true)
         #expect(!service.isArmed && !service.isUpdating)
         #expect(!service.requestFixForCamera())
         #expect(!service.isUpdating)
+    }
+
+    @Test func backgroundGPSCooldownSurvivesReconnectsAndResetsAfterGoodFix() async throws {
+        var currentTime = Date(timeIntervalSince1970: 1_700_000_000)
+        let environment = AcquisitionEnvironment()
+        let service = LocationService(
+            isInBackground: { true },
+            now: { currentTime },
+            sleep: { try await environment.sleep($0) },
+            initialAuthorization: .authorizedAlways
+        )
+        defer {
+            service.stop()
+            environment.finishAll()
+        }
+
+        func fix(accuracy: CLLocationAccuracy) -> CLLocation {
+            CLLocation(coordinate: .init(latitude: 31.2, longitude: 121.45), altitude: 12,
+                       horizontalAccuracy: accuracy, verticalAccuracy: 5, timestamp: currentTime)
+        }
+
+        service.start()
+        for (index, cooldown) in [10.0, 20, 40, 60, 60].enumerated() {
+            #expect(service.isAwaitingBackgroundFix)
+            #expect(!service.requestFixForCamera())
+            #expect(!service.requestFixForCamera())
+            #expect(service.backgroundAcquisitionCount == index + 1)
+            let timeout: Duration = index == 0 ? .seconds(10) : .seconds(5)
+            if index == 1 {
+                service.handleLocationUpdate(fix(accuracy: 66))
+                try await wait { environment.pending.count == 2 }
+                currentTime = currentTime.addingTimeInterval(2)
+                try environment.finish(.seconds(2))
+            } else {
+                try await wait { !environment.pending.isEmpty }
+                #expect(environment.pending == [timeout])
+                currentTime = currentTime.addingTimeInterval(index == 0 ? 10 : 5)
+                try environment.finish(timeout)
+            }
+            try await wait { !service.isUpdating }
+            environment.finishAll()
+
+            for delay in [0.0, cooldown - 1] {
+                let failedAt = currentTime
+                currentTime = failedAt.addingTimeInterval(delay)
+                service.stop()
+                service.start()
+                #expect(!service.requestFixForCamera())
+                #expect(service.isArmed && !service.isUpdating && !service.isAwaitingBackgroundFix)
+                #expect(service.backgroundAcquisitionCount == index + 1)
+                currentTime = failedAt
+            }
+            currentTime = currentTime.addingTimeInterval(cooldown)
+            #expect(!service.isUpdating)
+            #expect(!service.requestFixForCamera())
+        }
+
+        try await wait { environment.pending == [.seconds(5)] }
+        service.handleLocationUpdate(fix(accuracy: 65))
+        #expect(!service.isUpdating)
+        #expect(service.requestFixForCamera())
+        environment.finishAll()
+
+        currentTime = currentTime.addingTimeInterval(25)
+        #expect(!service.requestFixForCamera())
+        try await wait { environment.pending == [.seconds(5)] }
+        currentTime = currentTime.addingTimeInterval(5)
+        try environment.finish(.seconds(5))
+        try await wait { !service.isUpdating }
+        #expect(!service.requestFixForCamera())
+        #expect(!service.isUpdating)
+
+        currentTime = currentTime.addingTimeInterval(10)
+        #expect(!service.requestFixForCamera())
+        #expect(service.isAwaitingBackgroundFix)
+        try await wait { environment.pending == [.seconds(5)] }
+
+        service.stop()
+        environment.finishAll()
+        service.start()
+        #expect(!service.requestFixForCamera())
+        #expect(!service.isUpdating)
+
+        service.handleWillEnterForeground()
+        #expect(service.isUpdating && !service.isAwaitingBackgroundFix)
+        service.handleLocationUpdate(fix(accuracy: 150.01))
+        #expect(service.cameraLocation != nil)
+        service.handleDidEnterBackground()
+        #expect(service.cameraLocation == nil)
+        #expect(!service.requestFixForCamera())
+        #expect(!service.isUpdating && !service.isAwaitingBackgroundFix)
+
+        service.handleWillEnterForeground()
+        #expect(service.isUpdating && !service.isAwaitingBackgroundFix)
+        service.handleLocationUpdate(fix(accuracy: 65))
+        service.handleDidEnterBackground()
+        #expect(service.requestFixForCamera())
+        #expect(!service.isUpdating)
+
+        currentTime = currentTime.addingTimeInterval(25)
+        #expect(!service.requestFixForCamera())
+        try await wait { environment.pending == [.seconds(5)] }
+        currentTime = currentTime.addingTimeInterval(5)
+        try environment.finish(.seconds(5))
+        try await wait { !service.isUpdating }
+        currentTime = currentTime.addingTimeInterval(10)
+        #expect(!service.requestFixForCamera())
+        #expect(service.isAwaitingBackgroundFix)
     }
 
     @Test func locationStartsWhenAuthorizationGrantedAfterCameraConnects() {
@@ -475,6 +605,32 @@ extension WirelessTests {
 
         service.handleAuthorizationChange(.denied)
         #expect(service.isArmed && !service.isUpdating && service.location == nil)
+    }
+}
+
+@MainActor
+private final class AcquisitionEnvironment {
+    var systemReportsBackground = false
+    private var waiters: [(Duration, CheckedContinuation<Void, Never>)] = []
+    var pending: [Duration] { waiters.map { $0.0 } }
+
+    func sleep(_ duration: Duration) async throws {
+        try Task.checkCancellation()
+        await withCheckedContinuation { waiters.append((duration, $0)) }
+        try Task.checkCancellation()
+    }
+
+    func finish(_ duration: Duration) throws {
+        let index = try #require(waiters.firstIndex { $0.0 == duration })
+        waiters.remove(at: index).1.resume()
+    }
+
+    func finishAll() {
+        let remaining = waiters
+        waiters.removeAll()
+        for (_, continuation) in remaining {
+            continuation.resume()
+        }
     }
 }
 

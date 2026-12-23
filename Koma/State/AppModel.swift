@@ -75,10 +75,11 @@ final class AppModel: ObservableObject {
         booted = true
 
         camera.onPaired = { [weak self] in self?.startLiveActivityIfPaired() }
-        camera.locationProvider = { [weak self] in self?.location.location }
+        camera.locationProvider = { [weak self] in self?.location.cameraLocation }
         camera.onLocationRequested = { [weak self] in self?.location.requestFixForCamera() ?? false }
         camera.onLog = { [weak self] line in self?.appendLog(line) }
         location.onLog = { [weak self] line in self?.appendLog(line) }
+        location.hasRunningLiveActivity = { [weak self] in self?.liveActivity.isRunning ?? false }
         transfer.onLog = { [weak self] line in self?.appendLog(line) }
         studio.onLog = { [weak self] line in self?.appendLog(line) }
 
@@ -92,7 +93,7 @@ final class AppModel: ObservableObject {
         location.$placeName
             .removeDuplicates()
             .dropFirst()
-            .sink { [weak self] _ in self?.refreshLiveActivity() }
+            .sink { [weak self] _ in Task { @MainActor in self?.refreshLiveActivity() } }
             .store(in: &cancellables)
 
         camera.$geotagAvailable

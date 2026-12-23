@@ -77,20 +77,32 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// True while `CLLocationManager` is actively streaming updates.
     private(set) var isUpdating = false
     /// True while acquiring a single on-demand fix in the background.
-    private(set) var isAwaitingBackgroundFix = false
+    var isAwaitingBackgroundFix: Bool { backgroundAcquisitionStartedAt != nil }
+
+    private(set) var backgroundAcquisitionCount = 0
+    private(set) var backgroundAcquisitionActiveDuration: TimeInterval = 0
+    private(set) var backgroundCacheHits = 0
+    private(set) var backgroundCameraRequests = 0
 
     private let manager = CLLocationManager()
     private let cacheFreshness: TimeInterval
     private let targetAccuracy: CLLocationAccuracy
+    private let maximumBackgroundAccuracy: CLLocationAccuracy = 150
     private let refinementGrace: Duration
     private let acquisitionTimeout: Duration
-    private let isInBackground: () -> Bool
+    private let routineAcquisitionTimeout: Duration
+    private let isInBackground: @MainActor () -> Bool
     private let now: () -> Date
+    private let sleep: @MainActor (Duration) async throws -> Void
     private var appInBackground: Bool
     private var backgroundSession: Any?
     private var anchor: CLLocation?
     private var refresh: Task<Void, Never>?
     private var bestCandidateFix: CLLocation?
+    private var backgroundAcquisitionStartedAt: Date?
+    private var backgroundRetryDelay: TimeInterval = 0
+    private var nextBackgroundAcquisitionAt: Date?
+    private var backgroundDiagnosticsChanged = false
     private var acquisitionTimeoutTask: Task<Void, Never>?
     private var refinementTask: Task<Void, Never>?
     private var lifecycleCancellables: Set<AnyCancellable> = []
@@ -118,10 +130,30 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         }
     }
 
-    // Reverse geocoding is rate-limited by Apple, so throttle by time + distance.
+    struct ReverseGeocodePolicy {
+        static let backgroundMinimumDistance: CLLocationDistance = 300
+
+        static func shouldLookup(
+            inBackground: Bool,
+            hasRunningLiveActivity: Bool,
+            elapsed: TimeInterval?,
+            distance: CLLocationDistance
+        ) -> Bool {
+            if inBackground {
+                guard hasRunningLiveActivity else { return false }
+                guard let elapsed else { return true }
+                return elapsed >= 120 && distance >= backgroundMinimumDistance
+            }
+            guard let elapsed else { return true }
+            return elapsed >= 60 || distance >= 75
+        }
+    }
+
     private let geocoder = CLGeocoder()
-    private var lastGeocodeAt: Date?
-    private var lastGeocodeLocation: CLLocation?
+    private var lastGeocode: (location: CLLocation, date: Date)?
+    private var namedLocation: CLLocation?
+    private var geocodeRequestID: UUID?
+    var hasRunningLiveActivity: () -> Bool = { false }
 
     /// Called on every fresh fix (main actor).
     var onLocation: ((CLLocation) -> Void)?
@@ -131,18 +163,22 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     init(
         cacheFreshness: TimeInterval = 25,
         targetAccuracy: CLLocationAccuracy = 65,
-        refinementGrace: Duration = .seconds(3),
+        refinementGrace: Duration = .seconds(2),
         acquisitionTimeout: Duration = .seconds(10),
-        isInBackground: @escaping () -> Bool = { UIApplication.shared.applicationState == .background },
+        routineAcquisitionTimeout: Duration = .seconds(5),
+        isInBackground: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .background },
         now: @escaping () -> Date = { Date() },
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         initialAuthorization: CLAuthorizationStatus? = nil
     ) {
         self.cacheFreshness = cacheFreshness
         self.targetAccuracy = targetAccuracy
         self.refinementGrace = refinementGrace
         self.acquisitionTimeout = acquisitionTimeout
+        self.routineAcquisitionTimeout = routineAcquisitionTimeout
         self.isInBackground = isInBackground
         self.now = now
+        self.sleep = sleep
         self.appInBackground = isInBackground()
         authorization = initialAuthorization ?? manager.authorizationStatus
         super.init()
@@ -194,10 +230,25 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// answer a background camera request without waking the GPS radio.
     func hasFreshCachedFix(at referenceDate: Date? = nil) -> Bool {
         guard let location else { return false }
-        let current = referenceDate ?? now()
-        return location.horizontalAccuracy >= 0
+        return isUsableBackgroundFix(location, at: referenceDate ?? now())
             && location.horizontalAccuracy <= targetAccuracy
-            && abs(location.timestamp.timeIntervalSince(current)) < cacheFreshness
+    }
+
+    var cameraLocation: CLLocation? {
+        guard let location else { return nil }
+        let current = now()
+        if appInBackground {
+            return isUsableBackgroundFix(location, at: current) ? location : nil
+        }
+        guard location.horizontalAccuracy >= 0,
+              abs(location.timestamp.timeIntervalSince(current)) < 30 else { return nil }
+        return location
+    }
+
+    private func isUsableBackgroundFix(_ fix: CLLocation, at date: Date) -> Bool {
+        fix.horizontalAccuracy >= 0
+            && fix.horizontalAccuracy <= maximumBackgroundAccuracy
+            && abs(fix.timestamp.timeIntervalSince(date)) < cacheFreshness
     }
 
     /// Arm location delivery for an active geotag-capable camera connection.
@@ -221,40 +272,44 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     /// Satisfy an explicit camera `locationRequest`. Returns `true` if a fresh
     /// cached fix is already ready to send immediately without waking GPS;
-    /// returns `false` when a one-shot acquisition has been started (or when
-    /// waiting for the first foreground fix).
+    /// returns `false` while waiting for a fix or during a background cooldown.
     @discardableResult
     func requestFixForCamera() -> Bool {
         guard isArmed else { return false }
         if !appInBackground {
             beginForegroundUpdates(reason: nil)
-            if let location,
-               location.horizontalAccuracy >= 0,
-               abs(location.timestamp.timeIntervalSince(now())) < 30 {
-                return true
-            }
-            return false
+            return cameraLocation != nil
         }
-        if hasFreshCachedFix() {
-            return true
+        backgroundCameraRequests += 1
+        backgroundDiagnosticsChanged = true
+        let cacheHit = hasFreshCachedFix()
+        if cacheHit {
+            backgroundCacheHits += 1
+        } else {
+            beginBackgroundAcquisition(reason: "camera request")
         }
-        beginBackgroundAcquisition(reason: "camera request")
-        return false
+        if backgroundCameraRequests.isMultiple(of: 20) {
+            logBackgroundDiagnostics()
+        }
+        return cacheHit
     }
 
     func stop() {
+        cancelReverseGeocode()
         isArmed = false
-        isAwaitingBackgroundFix = false
-        bestCandidateFix = nil
-        cancelAcquisitionTimers()
+        let current = now()
+        if isAwaitingBackgroundFix {
+            // Reconnects should not immediately restart an interrupted acquisition.
+            let debounceUntil = current.addingTimeInterval(10)
+            nextBackgroundAcquisitionAt = max(nextBackgroundAcquisitionAt ?? debounceUntil, debounceUntil)
+        }
+        endBackgroundAcquisition(at: current)
         sleepUpdates(reason: nil)
+        logBackgroundDiagnostics()
     }
 
     func handleWillEnterForeground() {
         appInBackground = false
-        cancelAcquisitionTimers()
-        isAwaitingBackgroundFix = false
-        bestCandidateFix = nil
         if isArmed {
             beginForegroundUpdates(reason: "foreground")
         } else {
@@ -273,6 +328,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     func handleDidEnterBackground() {
         appInBackground = true
+        if !hasRunningLiveActivity() {
+            cancelReverseGeocode()
+        }
         guard isArmed else {
             syncBackgroundLocationPolicy()
             return
@@ -290,9 +348,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     private func beginForegroundUpdates(reason: String?) {
         guard isArmed else { return }
-        cancelAcquisitionTimers()
-        isAwaitingBackgroundFix = false
-        bestCandidateFix = nil
+        endBackgroundAcquisition(at: now())
         let wasSleeping = !isUpdating
         beginLocationUpdatesIfNeeded(accuracy: kCLLocationAccuracyBest)
         if wasSleeping, isUpdating, let reason {
@@ -301,38 +357,38 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     private func beginBackgroundAcquisition(reason: String?) {
-        guard isArmed else { return }
+        guard isArmed, !isAwaitingBackgroundFix else { return }
         guard isAuthorizedForLocation else {
             syncBackgroundLocationPolicy()
             return
         }
-        let wasAwaiting = isAwaitingBackgroundFix
-        let wasSleeping = !isUpdating
-        isAwaitingBackgroundFix = true
-        if !wasAwaiting {
-            bestCandidateFix = nil
+        let current = now()
+        if let nextBackgroundAcquisitionAt, current < nextBackgroundAcquisitionAt {
+            if isUpdating {
+                sleepUpdates(reason: "background cooldown")
+            } else {
+                syncBackgroundLocationPolicy()
+            }
+            return
         }
+
+        let isColdStart = backgroundAcquisitionCount == 0 && location == nil
+        let timeout = isColdStart ? acquisitionTimeout : routineAcquisitionTimeout
+        backgroundAcquisitionCount += 1
+        backgroundAcquisitionStartedAt = current
+        let wasSleeping = !isUpdating
         beginLocationUpdatesIfNeeded(accuracy: kCLLocationAccuracyNearestTenMeters)
         if wasSleeping, isUpdating, let reason {
             onLog?("GPS resumed (\(reason)).")
         }
-        if acquisitionTimeoutTask == nil {
-            let timeout = acquisitionTimeout
-            acquisitionTimeoutTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: timeout)
-                } catch {
-                    return
-                }
-                guard let self, self.isArmed, self.isAwaitingBackgroundFix else { return }
-                if let candidate = self.bestCandidateFix {
-                    self.deliverBackgroundFix(candidate)
-                } else {
-                    self.cancelAcquisitionTimers()
-                    self.isAwaitingBackgroundFix = false
-                    self.sleepUpdates(reason: "no fix")
-                }
+        acquisitionTimeoutTask = Task { [weak self, sleep] in
+            do {
+                try await sleep(timeout)
+            } catch {
+                return
             }
+            guard !Task.isCancelled, let self, self.isAwaitingBackgroundFix else { return }
+            self.finishBackgroundAcquisition(with: self.bestCandidateFix)
         }
     }
 
@@ -370,38 +426,63 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         }
     }
 
-    private func deliverBackgroundFix(_ fix: CLLocation) {
-        cancelAcquisitionTimers()
-        isAwaitingBackgroundFix = false
-        bestCandidateFix = nil
-        location = fix
-        onLocation?(fix)
-        reverseGeocodeIfNeeded(fix)
-        if appInBackground {
-            sleepUpdates(reason: "fix delivered")
+    private func finishBackgroundAcquisition(with candidate: CLLocation?) {
+        let current = now()
+        let fix = candidate.flatMap { isUsableBackgroundFix($0, at: current) ? $0 : nil }
+        if let fix, fix.horizontalAccuracy <= targetAccuracy {
+            resetBackgroundCooldown()
+        } else {
+            increaseBackgroundCooldown(at: current)
         }
+        endBackgroundAcquisition(at: current)
+        sleepUpdates(reason: fix == nil ? "no fix" : "fix delivered")
+        guard let fix else { return }
+        publishFix(fix)
+    }
+
+    private func increaseBackgroundCooldown(at date: Date) {
+        backgroundRetryDelay = min(60, max(10, backgroundRetryDelay * 2))
+        nextBackgroundAcquisitionAt = date.addingTimeInterval(backgroundRetryDelay)
+    }
+
+    private func resetBackgroundCooldown() {
+        backgroundRetryDelay = 0
+        nextBackgroundAcquisitionAt = nil
+    }
+
+    private func logBackgroundDiagnostics() {
+        guard backgroundDiagnosticsChanged, let onLog else { return }
+        backgroundDiagnosticsChanged = false
+        let activeSeconds = backgroundAcquisitionActiveDuration.formatted(.number.precision(.fractionLength(1)))
+        let cacheRate = backgroundCameraRequests == 0 ? 0 : Double(backgroundCacheHits) / Double(backgroundCameraRequests)
+        let hitPercent = cacheRate.formatted(.percent.precision(.fractionLength(0)))
+        onLog("Background GPS • \(backgroundAcquisitionCount) acquisitions • \(activeSeconds)s active • cache \(backgroundCacheHits)/\(backgroundCameraRequests) (\(hitPercent))")
     }
 
     private func scheduleRefinementFlushIfNeeded() {
         guard refinementTask == nil else { return }
         let grace = refinementGrace
-        refinementTask = Task { [weak self] in
+        refinementTask = Task { [weak self, sleep] in
             do {
-                try await Task.sleep(for: grace)
+                try await sleep(grace)
             } catch {
                 return
             }
-            guard let self, self.isArmed, self.isAwaitingBackgroundFix,
-                  let candidate = self.bestCandidateFix else { return }
-            self.deliverBackgroundFix(candidate)
+            guard !Task.isCancelled, let self, self.isAwaitingBackgroundFix else { return }
+            self.finishBackgroundAcquisition(with: self.bestCandidateFix)
         }
     }
 
-    private func cancelAcquisitionTimers() {
+    private func endBackgroundAcquisition(at date: Date) {
+        guard let startedAt = backgroundAcquisitionStartedAt else { return }
+        backgroundAcquisitionStartedAt = nil
+        bestCandidateFix = nil
         acquisitionTimeoutTask?.cancel()
         acquisitionTimeoutTask = nil
         refinementTask?.cancel()
         refinementTask = nil
+        backgroundAcquisitionActiveDuration += max(0, date.timeIntervalSince(startedAt))
+        backgroundDiagnosticsChanged = true
     }
 
     private func syncBackgroundLocationPolicy() {
@@ -437,10 +518,10 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         if status == .denied || status == .restricted {
             location = nil
             placeName = nil
-            geocoder.cancelGeocode()
-            cancelAcquisitionTimers()
-            isAwaitingBackgroundFix = false
-            bestCandidateFix = nil
+            cancelReverseGeocode()
+            lastGeocode = nil
+            namedLocation = nil
+            endBackgroundAcquisition(at: now())
             sleepUpdates(reason: nil)
             return
         }
@@ -459,28 +540,39 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
               abs(latest.timestamp.timeIntervalSince(current)) < 30 else { return }
 
         if isAwaitingBackgroundFix {
-            let age = abs(latest.timestamp.timeIntervalSince(current))
-            if age >= cacheFreshness {
-                return
-            }
+            guard isUsableBackgroundFix(latest, at: current) else { return }
             if let previous = location, latest.timestamp <= previous.timestamp {
                 return
             }
             if latest.horizontalAccuracy <= targetAccuracy {
-                deliverBackgroundFix(latest)
+                finishBackgroundAcquisition(with: latest)
             } else {
-                if bestCandidateFix == nil || latest.horizontalAccuracy < bestCandidateFix!.horizontalAccuracy {
-                    bestCandidateFix = latest
+                if let previous = bestCandidateFix, isUsableBackgroundFix(previous, at: current),
+                   previous.horizontalAccuracy < latest.horizontalAccuracy {
+                    return
                 }
+                bestCandidateFix = latest
                 scheduleRefinementFlushIfNeeded()
             }
             return
         }
 
+        if latest.horizontalAccuracy <= targetAccuracy {
+            resetBackgroundCooldown()
+        }
         adapt(to: latest)
-        location = latest
-        onLocation?(latest)
-        reverseGeocodeIfNeeded(latest)
+        publishFix(latest)
+    }
+
+    private func publishFix(_ fix: CLLocation) {
+        location = fix
+        if let namedLocation,
+           fix.distance(from: namedLocation) >= ReverseGeocodePolicy.backgroundMinimumDistance {
+            self.namedLocation = nil
+            placeName = nil
+        }
+        onLocation?(fix)
+        reverseGeocodeIfNeeded(fix)
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -500,20 +592,38 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     // MARK: Reverse geocoding
 
     private func reverseGeocodeIfNeeded(_ location: CLLocation) {
-        // Skip if we geocoded recently and haven't moved far, or a request is in flight.
-        if let last = lastGeocodeLocation, let at = lastGeocodeAt,
-           location.distance(from: last) < 75, Date().timeIntervalSince(at) < 60 {
-            return
-        }
-        guard !geocoder.isGeocoding else { return }
-        lastGeocodeAt = Date()
-        lastGeocodeLocation = location
+        guard isArmed, geocodeRequestID == nil else { return }
+        let current = now()
+        let inBackground = appInBackground || isInBackground()
+        guard ReverseGeocodePolicy.shouldLookup(
+            inBackground: inBackground,
+            hasRunningLiveActivity: inBackground && hasRunningLiveActivity(),
+            elapsed: lastGeocode.map { current.timeIntervalSince($0.date) },
+            distance: lastGeocode.map { location.distance(from: $0.location) } ?? 0
+        ) else { return }
 
+        let requestID = UUID()
+        geocodeRequestID = requestID
+        lastGeocode = (location, current)
         geocoder.reverseGeocodeLocation(location) { [weak self] placemarks, _ in
-            guard let placemark = placemarks?.first else { return }
-            let name = LocationService.shortAddress(from: placemark)
-            Task { @MainActor [weak self] in self?.placeName = name }
+            let name = placemarks?.first.map(LocationService.shortAddress(from:))
+            Task { @MainActor [weak self] in
+                guard let self, self.geocodeRequestID == requestID else { return }
+                self.geocodeRequestID = nil
+                let inBackground = self.appInBackground || self.isInBackground()
+                guard let name, !inBackground || self.hasRunningLiveActivity(),
+                      let latest = self.location,
+                      latest.distance(from: location) < ReverseGeocodePolicy.backgroundMinimumDistance else { return }
+                self.namedLocation = location
+                self.placeName = name
+            }
         }
+    }
+
+    private func cancelReverseGeocode() {
+        guard geocodeRequestID != nil else { return }
+        geocodeRequestID = nil
+        geocoder.cancelGeocode()
     }
 
     /// Build a compact, fairly specific "Street/POI, District" string from a

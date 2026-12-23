@@ -12,6 +12,8 @@ import Foundation
 final class LiveActivityController {
     private var session = LiveActivitySession()
 
+    var isRunning: Bool { session.isRunning }
+
     func start(
         cameraName: String,
         modelTitle: String? = nil,
@@ -113,6 +115,11 @@ private final class LiveActivitySession {
     private var deferredUpdateTask: Task<Void, Never>?
 
     private let minTelemetryInterval: TimeInterval = 4.0
+
+    var isRunning: Bool {
+        guard let activity else { return false }
+        return activity.activityState == .active || activity.activityState == .stale
+    }
 
     func start(initialState: GeotagActivityAttributes.ContentState) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
