@@ -24,21 +24,32 @@ struct SettingsView: View {
 
     @AppStorage("cameraFinish") private var cameraFinish = "automatic"
 
+    private var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
     var body: some View {
         Group {
             if isInSplitView {
-                settingsForm
+                activeSettingsForm
             } else {
                 NavigationStack {
-                    settingsForm
+                    activeSettingsForm
                 }
             }
         }
         .onAppear { currentAppIcon = .current }
-        .onDisappear { PairedCameraStore.identityName = identityName }
+        .onDisappear {
+            if !isPad {
+                PairedCameraStore.identityName = identityName
+            }
+        }
         .confirmationDialog(
             "Forget \(model.camera.pairedCamera?.displayName ?? String(localized: "Camera"))?",
-            isPresented: $confirmingForget,
+            isPresented: Binding(
+                get: { !isPad && confirmingForget },
+                set: { confirmingForget = $0 }
+            ),
             titleVisibility: .visible
         ) {
             Button("Forget Camera", role: .destructive) {
@@ -48,6 +59,66 @@ struct SettingsView: View {
         } message: {
             Text("You will need to pair again to resume automatic GPS tagging and BLE Wi-Fi wake.")
         }
+    }
+
+    @ViewBuilder
+    private var activeSettingsForm: some View {
+        if isPad {
+            iPadSettingsForm
+        } else {
+            settingsForm
+        }
+    }
+
+    private var iPadSettingsForm: some View {
+        Form {
+            // MARK: - Library & Photos
+            Section("Library & Photos") {
+                LabeledContent {
+                    Text(String(localized: "On My iPad / Koma"))
+                        .foregroundStyle(.secondary)
+                } label: {
+                    SettingsRowLabel(title: "Storage", icon: "folder.fill", color: .cyan)
+                }
+
+                Toggle(isOn: Binding(
+                    get: { model.transfer.autoSaveToPhotos },
+                    set: { model.transfer.autoSaveToPhotos = $0 }
+                )) {
+                    SettingsRowLabel(title: "Auto-Save to Photos", icon: "photo.on.rectangle.angled", color: .pink)
+                }
+                .tint(.green)
+
+                Button {
+                    model.transfer.reloadLibrary()
+                } label: {
+                    SettingsRowLabel(title: "Reload Library", icon: "arrow.clockwise", color: .blue)
+                }
+
+                Toggle(isOn: Binding(
+                    get: { model.isDemoMode },
+                    set: { model.setDemoMode($0) }
+                )) {
+                    SettingsRowLabel(
+                        title: "Demo Mode",
+                        subtitle: "Sample frames & C1–C7 recipes",
+                        icon: "sparkles",
+                        color: .indigo
+                    )
+                }
+                .tint(.indigo)
+            }
+
+            // MARK: - Appearance
+            appearanceSection
+
+            // MARK: - Acknowledgements & About
+            acknowledgementsSection
+            aboutSection
+        }
+        .scrollContentBackground(.hidden)
+        .background(KomaBackground())
+        .komaNavTitle("Settings")
     }
 
     private var settingsForm: some View {
@@ -193,37 +264,7 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Appearance
-                Section("Appearance") {
-                    Picker(selection: $cameraFinish) {
-                        Text("Automatic").tag("automatic")
-                        Text("Silver & Black").tag("silver")
-                        Text("Black").tag("black")
-                    } label: {
-                        SettingsRowLabel(title: "Camera Finish", icon: "paintpalette.fill", color: .purple)
-                    }
-
-                    NavigationLink {
-                        AppIconPickerView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(currentAppIcon.previewAssetName)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(1, contentMode: .fit)
-                                .frame(width: 28, height: 28)
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(Color.komaHairline, lineWidth: 0.5)
-                                )
-                            Text("App Icon")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text(currentAppIcon.title)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                appearanceSection
 
                 // MARK: - Advanced
                 Section {
@@ -247,73 +288,114 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Acknowledgements & About
-                Section("Acknowledgements") {
-                    Link(destination: URL(string: "https://github.com/missuo/Koko")!) {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(icon: "location.north.line.fill", color: .komaActive)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Koko")
-                                    .foregroundStyle(.primary)
-                                Text("BLE Geotagging & Live Activity")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-
-                    Link(destination: URL(string: "https://github.com/maam00/fujikit")!) {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(icon: "film.stack.fill", color: .orange)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("FujiKit")
-                                    .foregroundStyle(.primary)
-                                Text("Wi-Fi / USB-C Transfer & Studio SDK")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-
-                Section {
-                    HStack(spacing: 14) {
-                        Image(currentAppIcon.previewAssetName)
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(1, contentMode: .fit)
-                            .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(Color.komaHairline, lineWidth: 0.5)
-                            )
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Koma")
-                                .font(.headline)
-                            Text("Version \(appVersion)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Text(Bundle.main.bundleIdentifier ?? "net.danielz.Koma")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
-                }
+                acknowledgementsSection
+                aboutSection
             }
             .scrollContentBackground(.hidden)
             .background(KomaBackground())
             .komaNavTitle("Settings")
+    }
+
+    private var appearanceSection: some View {
+        Section("Appearance") {
+            Picker(selection: $cameraFinish) {
+                Text("Automatic").tag("automatic")
+                Text("Silver & Black").tag("silver")
+                Text("Black").tag("black")
+            } label: {
+                SettingsRowLabel(title: "Camera Finish", icon: "paintpalette.fill", color: .purple)
+            }
+
+            NavigationLink {
+                AppIconPickerView()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(currentAppIcon.previewAssetName)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color.komaHairline, lineWidth: 0.5)
+                        )
+                    Text("App Icon")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text(currentAppIcon.title)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var acknowledgementsSection: some View {
+        Section("Acknowledgements") {
+            Link(destination: URL(string: "https://github.com/missuo/Koko")!) {
+                HStack(spacing: 12) {
+                    SettingsIconBadge(icon: "location.north.line.fill", color: .komaActive)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Koko")
+                            .foregroundStyle(.primary)
+                        Text("BLE Geotagging & Live Activity")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            Link(destination: URL(string: "https://github.com/maam00/fujikit")!) {
+                HStack(spacing: 12) {
+                    SettingsIconBadge(icon: "film.stack.fill", color: .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("FujiKit")
+                            .foregroundStyle(.primary)
+                        Text("Wi-Fi / USB-C Transfer & Studio SDK")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                Image(currentAppIcon.previewAssetName)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Color.komaHairline, lineWidth: 0.5)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Koma")
+                        .font(.headline)
+                    Text("Version \(appVersion)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Text(Bundle.main.bundleIdentifier ?? "net.danielz.Koma")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+            }
+            .padding(.vertical, 4)
+        }
     }
 
     private var authorizationLabel: String {

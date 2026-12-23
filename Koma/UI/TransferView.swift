@@ -175,6 +175,10 @@ struct TransferView: View {
         return Self.displayDayFormatter.string(from: date)
     }
 
+    private var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
     private var isRegularWidth: Bool {
         horizontalSizeClass == .regular
     }
@@ -207,13 +211,19 @@ struct TransferView: View {
         .sheet(isPresented: $showingCameraGallery) {
             onCameraGallerySheet
         }
-        .sheet(isPresented: $showingPairingSheet) {
+        .sheet(isPresented: Binding(
+            get: { !isPad && showingPairingSheet },
+            set: { showingPairingSheet = $0 }
+        )) {
             PairingView()
         }
         .sheet(isPresented: $showingOptionsSheet) {
             transferOptionsSheet
         }
-        .sheet(isPresented: $showingManualWifiSheet) {
+        .sheet(isPresented: Binding(
+            get: { !isPad && showingManualWifiSheet },
+            set: { showingManualWifiSheet = $0 }
+        )) {
             manualWifiSheet
         }
         .sheet(item: $inspectedPhoto) { photo in
@@ -255,7 +265,11 @@ struct TransferView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    cameraImportEntry
+                    if isPad {
+                        iPadLibrarySourcesCard
+                    } else {
+                        cameraImportEntry
+                    }
 
                     if !transfer.frames.isEmpty {
                         emulsionFilterBar
@@ -349,7 +363,7 @@ struct TransferView: View {
                 .contentTransition(.numericText())
                 .foregroundStyle(.primary)
             } else {
-                Text("Transfer")
+                Text(isPad ? String(localized: "Library") : String(localized: "Transfer"))
                     .font(.system(size: 24, weight: .bold))
                     .tracking(-0.4)
                     .foregroundStyle(.primary)
@@ -416,7 +430,7 @@ struct TransferView: View {
                     } label: {
                         Image(systemName: "slider.horizontal.3")
                     }
-                    .accessibilityLabel("Transfer Options")
+                    .accessibilityLabel(isPad ? String(localized: "Library Options") : String(localized: "Transfer Options"))
 
                     Button {
                         enterSelectionMode()
@@ -428,9 +442,7 @@ struct TransferView: View {
 
                     if isRegularWidth {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                isInspectorPresented.toggle()
-                            }
+                            isInspectorPresented.toggle()
                         } label: {
                             Image(systemName: "sidebar.trailing")
                         }
@@ -463,6 +475,137 @@ struct TransferView: View {
                 description: Text("Select a frame to inspect EXIF, film recipe, and file details.")
             )
         }
+    }
+
+    // MARK: - iPad Library Sources Card
+
+    private var iPadLibrarySourcesCard: some View {
+        let disabled = isSelectingPhotos || transfer.isImporting || transfer.wifiPhase.isBusy
+        return VStack(spacing: 10) {
+            if transfer.wifiPhase == .connectingUSB {
+                HStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(transfer.statusMessage ?? String(localized: "Waiting for USB-C card reader…"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Cancel") {
+                        transfer.cancelActiveOperation()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.komaAlert)
+                    .frame(minHeight: 44)
+                }
+            } else if isRegularWidth {
+                HStack(spacing: 10) {
+                    iPadPhotosLibraryButton(disabled: disabled)
+                        .layoutPriority(1)
+
+                    iPadFolderImportButton(disabled: disabled)
+
+                    iPadUSBImportButton(disabled: disabled)
+
+                    Spacer(minLength: 4)
+
+                    iPadQuickOptionsButton(disabled: isSelectingPhotos)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        iPadPhotosLibraryButton(disabled: disabled, expand: true)
+                        iPadQuickOptionsButton(disabled: isSelectingPhotos)
+                    }
+                    HStack(spacing: 8) {
+                        iPadFolderImportButton(disabled: disabled, expand: true)
+                        iPadUSBImportButton(disabled: disabled, expand: true)
+                    }
+                }
+            }
+        }
+        .komaCard(cornerRadius: 20, padding: 12, bordered: true)
+        .opacity(isSelectingPhotos ? 0.44 : 1)
+        .scaleEffect(isSelectingPhotos ? 0.985 : 1)
+    }
+
+    private func iPadPhotosLibraryButton(disabled: Bool, expand: Bool = false) -> some View {
+        Button {
+            transfer.selectedRoute = .photos
+            transfer.importFromPhotosLibrary()
+        } label: {
+            Label("Read Photos Library", systemImage: "photo.on.rectangle.angled")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .foregroundStyle(Color.komaPrimaryButtonFg)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: expand ? .infinity : nil)
+                .frame(minHeight: 44)
+                .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
+    }
+
+    private func iPadFolderImportButton(disabled: Bool, expand: Bool = false) -> some View {
+        Button {
+            transfer.selectedRoute = .folder
+            showingFolderPicker = true
+        } label: {
+            Label("Import Folder", systemImage: "folder")
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: expand ? .infinity : nil)
+                .frame(minHeight: 44)
+                .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
+    }
+
+    private func iPadUSBImportButton(disabled: Bool, expand: Bool = false) -> some View {
+        Button {
+            transfer.selectedRoute = .usb
+            transfer.connectUSB()
+        } label: {
+            Label("USB-C Card", systemImage: "cable.connector")
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: expand ? .infinity : nil)
+                .frame(minHeight: 44)
+                .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
+    }
+
+    private func iPadQuickOptionsButton(disabled: Bool) -> some View {
+        Button {
+            showingOptionsSheet = true
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .disabled(disabled)
+        .accessibilityLabel(String(localized: "Library Options"))
     }
 
     // MARK: - Camera Import & Compact Options Dock
@@ -949,13 +1092,34 @@ struct TransferView: View {
                 .font(.headline)
                 .foregroundStyle(.primary)
 
-            Menu {
-                importSourceMenuItems
-            } label: {
-                Label("Import Sources", systemImage: "plus")
+            if isPad {
+                Text("Scan Fujifilm photos from your Photos Library, a folder, or a USB-C card reader.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+
+                HStack(spacing: 10) {
+                    iPadPhotosLibraryButton(disabled: transfer.isImporting || transfer.wifiPhase.isBusy)
+
+                    Menu {
+                        importSourceMenuItems
+                    } label: {
+                        Label("More Sources", systemImage: "plus")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(transfer.isImporting || transfer.wifiPhase.isBusy)
+                }
+            } else {
+                Menu {
+                    importSourceMenuItems
+                } label: {
+                    Label("Import Sources", systemImage: "plus")
+                }
+                .buttonStyle(.bordered)
+                .disabled(transfer.isImporting || transfer.wifiPhase.isBusy)
             }
-            .buttonStyle(.bordered)
-            .disabled(transfer.isImporting || transfer.wifiPhase.isBusy)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 34)
@@ -964,54 +1128,77 @@ struct TransferView: View {
 
     @ViewBuilder
     private var importSourceMenuItems: some View {
-        Button {
-            if transfer.isWifiConnected {
-                showingCameraGallery = true
-            } else if canWakeWifi {
-                transfer.selectedRoute = .wifi
-                AppModel.shared.startWifiTransfer(skipBLEWake: false)
-            }
-        } label: {
-            Label("Import from Wi-Fi", systemImage: "wifi")
-        }
-        .disabled(!canImportFromWifi)
-
-        Button {
-            transfer.selectedRoute = .usb
-            transfer.connectUSB()
-        } label: {
-            Label("USB-C (RAW + JPEG)", systemImage: "cable.connector")
-        }
-
-        Button {
-            transfer.selectedRoute = .folder
-            showingFolderPicker = true
-        } label: {
-            Label("Folder / SD Card", systemImage: "folder")
-        }
-
-        Button {
-            transfer.selectedRoute = .photos
-            let modelHint = camera.reportedModel ?? camera.pairedCamera?.name ?? "X100VI"
-            transfer.importFromPhotosLibrary(cameraModel: modelHint)
-        } label: {
-            Label("Photos Library", systemImage: "photo.on.rectangle")
-        }
-
-        Divider()
-
-        if canOfferPairing {
+        if isPad {
             Button {
-                showingPairingSheet = true
+                transfer.selectedRoute = .photos
+                transfer.importFromPhotosLibrary()
             } label: {
-                Label("Pair", systemImage: "link")
+                Label("Photos Library", systemImage: "photo.on.rectangle.angled")
             }
-        }
 
-        Button {
-            showingManualWifiSheet = true
-        } label: {
-            Label("Manual Wi-Fi…", systemImage: "wifi.circle")
+            Button {
+                transfer.selectedRoute = .folder
+                showingFolderPicker = true
+            } label: {
+                Label("Folder / SD Card", systemImage: "folder")
+            }
+
+            Button {
+                transfer.selectedRoute = .usb
+                transfer.connectUSB()
+            } label: {
+                Label("USB-C Card Reader", systemImage: "cable.connector")
+            }
+        } else {
+            Button {
+                if transfer.isWifiConnected {
+                    showingCameraGallery = true
+                } else if canWakeWifi {
+                    transfer.selectedRoute = .wifi
+                    AppModel.shared.startWifiTransfer(skipBLEWake: false)
+                }
+            } label: {
+                Label("Import from Wi-Fi", systemImage: "wifi")
+            }
+            .disabled(!canImportFromWifi)
+
+            Button {
+                transfer.selectedRoute = .usb
+                transfer.connectUSB()
+            } label: {
+                Label("USB-C (RAW + JPEG)", systemImage: "cable.connector")
+            }
+
+            Button {
+                transfer.selectedRoute = .folder
+                showingFolderPicker = true
+            } label: {
+                Label("Folder / SD Card", systemImage: "folder")
+            }
+
+            Button {
+                transfer.selectedRoute = .photos
+                let modelHint = camera.reportedModel ?? camera.pairedCamera?.name ?? "X100VI"
+                transfer.importFromPhotosLibrary(cameraModel: modelHint)
+            } label: {
+                Label("Photos Library", systemImage: "photo.on.rectangle")
+            }
+
+            Divider()
+
+            if canOfferPairing {
+                Button {
+                    showingPairingSheet = true
+                } label: {
+                    Label("Pair", systemImage: "link")
+                }
+            }
+
+            Button {
+                showingManualWifiSheet = true
+            } label: {
+                Label("Manual Wi-Fi…", systemImage: "wifi.circle")
+            }
         }
     }
 
@@ -1314,35 +1501,49 @@ struct TransferView: View {
     private var transferOptionsSheet: some View {
         NavigationStack {
             Form {
-                if #unavailable(iOS 26.0), transfer.wifiPhase.isConnected {
-                    Section("Camera Connection") {
-                        Button("Disconnect Camera", role: .destructive) {
-                            confirmingDisconnect = true
+                if isPad {
+                    Section("Library Import") {
+                        Picker("Scan Limit", selection: Binding(
+                            get: { transfer.lastCountLimit ?? 0 },
+                            set: { transfer.lastCountLimit = ($0 == 0) ? nil : $0 }
+                        )) {
+                            Text("Last 30").tag(30)
+                            Text("Last 100").tag(100)
+                            Text("All").tag(0)
                         }
-                        .disabled(transfer.isImporting)
+                        .pickerStyle(.menu)
                     }
-                }
+                } else {
+                    if #unavailable(iOS 26.0), transfer.wifiPhase.isConnected {
+                        Section("Camera Connection") {
+                            Button("Disconnect Camera", role: .destructive) {
+                                confirmingDisconnect = true
+                            }
+                            .disabled(transfer.isImporting)
+                        }
+                    }
 
-                Section("Transfer") {
-                    Picker("Pull Limit", selection: Binding(
-                        get: { transfer.lastCountLimit ?? 0 },
-                        set: { transfer.lastCountLimit = ($0 == 0) ? nil : $0 }
-                    )) {
-                        Text("Last 10").tag(10)
-                        Text("Last 30").tag(30)
-                        Text("Last 100").tag(100)
-                        Text("All").tag(0)
-                    }
-                    .pickerStyle(.menu)
+                    Section("Transfer") {
+                        Picker("Pull Limit", selection: Binding(
+                            get: { transfer.lastCountLimit ?? 0 },
+                            set: { transfer.lastCountLimit = ($0 == 0) ? nil : $0 }
+                        )) {
+                            Text("Last 10").tag(10)
+                            Text("Last 30").tag(30)
+                            Text("Last 100").tag(100)
+                            Text("All").tag(0)
+                        }
+                        .pickerStyle(.menu)
 
-                    Picker("Wi-Fi Quality", selection: Binding(
-                        get: { transfer.photoSize },
-                        set: { transfer.updatePhotoSize($0) }
-                    )) {
-                        Text("Original").tag(PhotoSize.original)
-                        Text("Resized").tag(PhotoSize.resized)
+                        Picker("Wi-Fi Quality", selection: Binding(
+                            get: { transfer.photoSize },
+                            set: { transfer.updatePhotoSize($0) }
+                        )) {
+                            Text("Original").tag(PhotoSize.original)
+                            Text("Resized").tag(PhotoSize.resized)
+                        }
+                        .pickerStyle(.menu)
                     }
-                    .pickerStyle(.menu)
                 }
 
                 Section("Files") {
@@ -1367,7 +1568,7 @@ struct TransferView: View {
             }
             .scrollContentBackground(.hidden)
             .background(KomaBackground())
-            .navigationTitle("Transfer Options")
+            .navigationTitle(isPad ? String(localized: "Library Options") : String(localized: "Transfer Options"))
             .alert("Disconnect Camera?", isPresented: $confirmingDisconnect) {
                 Button("Cancel", role: .cancel) {}
                 Button("Disconnect Camera", role: .destructive) { transfer.disconnectCamera() }

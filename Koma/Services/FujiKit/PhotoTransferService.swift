@@ -14,8 +14,10 @@ import Combine
 import Foundation
 import FujiKit
 import ImageIO
+#if canImport(Photos)
+@preconcurrency import Photos
+#endif
 #if os(iOS)
-import Photos
 import UIKit
 #elseif canImport(AppKit)
 import AppKit
@@ -28,9 +30,7 @@ enum TransferRouteOption: String, CaseIterable, Identifiable {
     #endif
     case usb = "USB-C"
     case folder = "Folder"
-    #if os(iOS)
     case photos = "Photos"
-    #endif
 
     var id: String { rawValue }
 
@@ -41,9 +41,7 @@ enum TransferRouteOption: String, CaseIterable, Identifiable {
         #endif
         case .usb: return "cable.connector"
         case .folder: return "folder"
-        #if os(iOS)
         case .photos: return "photo.on.rectangle"
-        #endif
         }
     }
 
@@ -54,9 +52,7 @@ enum TransferRouteOption: String, CaseIterable, Identifiable {
         #endif
         case .usb: return String(localized: "USB-C Card Reader (RAW + JPEG)")
         case .folder: return String(localized: "SD Card Reader / Files Folder")
-        #if os(iOS)
         case .photos: return String(localized: "Scan Fujifilm shots in Photos")
-        #endif
         }
     }
 }
@@ -574,8 +570,8 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
-    #if os(iOS)
-    func importFromPhotosLibrary(cameraModel: String) {
+    #if canImport(Photos)
+    func importFromPhotosLibrary(cameraModel: String? = nil) {
         guard !isImporting else { return }
         cancelActiveOperation()
         importRoute = .photos
@@ -593,15 +589,8 @@ final class PhotoTransferService: ObservableObject {
                 self.isImporting = false
                 self.currentFileLabel = nil
             }
-            let rawTitle = CameraAssetCatalog.modelTitle(forCameraNamed: cameraModel)
-                .replacingOccurrences(of: " ", with: "")
-            // Strip BLE trailing 4-hex suffix like "X-E5-1D7B" if reportedModel wasn't read yet.
-            let modelToken = rawTitle.replacingOccurrences(
-                of: #"-[0-9A-Fa-f]{4,}$"#,
-                with: "",
-                options: .regularExpression
-            )
-            let source = PhotoLibrarySource(model: modelToken.isEmpty ? "X100VI" : modelToken) { [weak self] msg in
+            let modelFilter = Self.normalizeModelFilter(cameraModel)
+            let source = FujifilmPhotoLibrarySource(modelFilter: modelFilter) { [weak self] msg in
                 Task { @MainActor [weak self] in self?.log(msg) }
             }
             let opts = ImportOptions(
@@ -615,6 +604,26 @@ final class PhotoTransferService: ObservableObject {
             )
             _ = await self.runImporter(source: source, options: opts)
         }
+    }
+
+    private static func normalizeModelFilter(_ cameraModel: String?) -> String? {
+        guard let cameraModel else { return nil }
+        let trimmed = cameraModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        #if os(iOS)
+        let title = CameraAssetCatalog.modelTitle(forCameraNamed: trimmed)
+        #else
+        let title = trimmed.replacingOccurrences(
+            of: #"^FUJIFILM\s+"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        #endif
+        let compact = title
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: #"-[0-9A-Fa-f]{4,}$"#, with: "", options: .regularExpression)
+            .uppercased()
+        return compact.isEmpty ? nil : compact
     }
     #endif
 
@@ -786,7 +795,7 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
-    #if os(iOS)
+    #if canImport(Photos)
     func saveToPhotosLibrary(url: URL, kind: ImportFileKind) async throws {
         try await saveToPhotosLibrary(files: [(url, kind)])
     }
@@ -799,7 +808,11 @@ final class PhotoTransferService: ObservableObject {
         guard !files.isEmpty else { return }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
+            #if os(macOS)
+            throw ImportError.notAuthorized("Allow Koma to save photos in System Settings › Privacy & Security › Photos.")
+            #else
             throw ImportError.notAuthorized("Allow Koma to save photos in Settings › Privacy › Photos.")
+            #endif
         }
         try await PHPhotoLibrary.shared().performChanges {
             for file in files {
@@ -1181,3 +1194,302 @@ private final class SelectedItemsPhotoSource: PhotoSource, @unchecked Sendable {
 
     func close() async {}
 }
+
+#if canImport(Photos)
+/// Cross-platform Apple Photos source (iOS, iPadOS, macOS) that discovers both:
+///  1. Every image asset in any user album named "Koma" (case-insensitive), even if renamed.
+///  2. Fujifilm images across the Photos library (matching any Fujifilm body when `modelFilter` is nil).
+nonisolated private final class FujifilmPhotoLibrarySource: PhotoSource, @unchecked Sendable {
+    let route = ImportRoute.photos
+    private let modelFilter: String?
+    private let deepScan: Bool
+    private let log: @Sendable (String) -> Void
+    private let lock = NSLock()
+    private var resources: [String: PHAssetResource] = [:]
+
+    init(
+        modelFilter: String? = nil,
+        deepScan: Bool = false,
+        log: @escaping @Sendable (String) -> Void = { _ in }
+    ) {
+        let trimmed = modelFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            self.modelFilter = Self.normalizeModel(trimmed)
+        } else {
+            self.modelFilter = nil
+        }
+        self.deepScan = deepScan
+        self.log = log
+    }
+
+    private static func authorize() async -> Bool {
+        var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .notDetermined {
+            status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        }
+        return status == .authorized || status == .limited
+    }
+
+    private static func normalizeModel(_ raw: String) -> String {
+        raw.replacingOccurrences(
+            of: #"^FUJIFILM\s+"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        .replacingOccurrences(of: " ", with: "")
+        .uppercased()
+    }
+
+    private static func startOfDay(_ day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    private static func assetResources(for asset: PHAsset) -> [PHAssetResource] {
+        PHAssetResource.assetResources(for: asset).filter {
+            [.photo, .alternatePhoto, .fullSizePhoto].contains($0.type)
+        }
+    }
+
+    func list(hint: ListHint) async throws -> [ImportItem] {
+        guard await Self.authorize() else {
+            #if os(macOS)
+            throw ImportError.notAuthorized("No access to the Photos library. Allow it in System Settings › Privacy & Security › Photos.")
+            #else
+            throw ImportError.notAuthorized("No access to the Photos library. Allow it in Settings › Privacy › Photos.")
+            #endif
+        }
+        try Task.checkCancellation()
+
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        if let since = hint.since, let start = Self.startOfDay(since) {
+            options.predicate = NSPredicate(format: "creationDate >= %@", start as NSDate)
+        }
+
+        // 1. Track all image assets inside any user album named "Koma" (case-insensitive).
+        var komaAssetIDs: Set<String> = []
+        var komaAssets: [PHAsset] = []
+        let albums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+        albums.enumerateObjects { collection, _, stop in
+            if Task.isCancelled { stop.pointee = true; return }
+            guard let title = collection.localizedTitle,
+                  title.compare("Koma", options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else {
+                return
+            }
+            let inAlbum = PHAsset.fetchAssets(in: collection, options: options)
+            inAlbum.enumerateObjects { asset, _, assetStop in
+                if Task.isCancelled { assetStop.pointee = true; return }
+                guard asset.mediaType == .image else { return }
+                if komaAssetIDs.insert(asset.localIdentifier).inserted {
+                    komaAssets.append(asset)
+                }
+            }
+        }
+        try Task.checkCancellation()
+
+        // 2. Enumerate the Photos library newest-first, deduplicating resources across library and Koma album.
+        var candidates: [(asset: PHAsset, resource: PHAssetResource, inKomaAlbum: Bool)] = []
+        var seenResourceIDs: Set<String> = []
+
+        func appendResources(from asset: PHAsset, inKomaAlbum: Bool) {
+            for r in Self.assetResources(for: asset) {
+                guard deepScan || inKomaAlbum || PhotoLibrarySource.looksFujifilm(r.originalFilename) else {
+                    continue
+                }
+                let id = "photos:\(asset.localIdentifier):\(r.type.rawValue)"
+                if seenResourceIDs.insert(id).inserted {
+                    candidates.append((asset, r, inKomaAlbum))
+                }
+            }
+        }
+
+        let libraryAssets = PHAsset.fetchAssets(with: .image, options: options)
+        libraryAssets.enumerateObjects { asset, _, stop in
+            if Task.isCancelled { stop.pointee = true; return }
+            appendResources(from: asset, inKomaAlbum: komaAssetIDs.contains(asset.localIdentifier))
+        }
+        for asset in komaAssets {
+            if Task.isCancelled { break }
+            appendResources(from: asset, inKomaAlbum: true)
+        }
+        try Task.checkCancellation()
+
+        log("Photos: \(libraryAssets.count) images, \(komaAssetIDs.count) in Koma album, \(candidates.count) candidates")
+
+        let maxCount = hint.last.flatMap { $0 > 0 ? $0 : nil }
+        var out: [ImportItem] = []
+
+        for (asset, resource, inKomaAlbum) in candidates {
+            try Task.checkCancellation()
+            if let maxCount, out.count >= maxCount { break }
+
+            let head = await Self.head(of: resource, bytes: 65_536)
+            try Task.checkCancellation()
+
+            let isRAF = resource.originalFilename.uppercased().hasSuffix(".RAF")
+            let exif: ExifInfo? = {
+                guard let head else { return nil }
+                if let parsed = ExifReader.read(head) { return parsed }
+                if isRAF, let range = ExifReader.rafEmbeddedJPEG(head), range.lowerBound < head.count {
+                    return ExifReader.read(Data(head[range.lowerBound..<min(range.upperBound, head.count)]))
+                }
+                return nil
+            }()
+
+            let matchesModel: Bool = {
+                guard let modelFilter else { return true }
+                guard let model = exif?.model else { return false }
+                return Self.normalizeModel(model) == modelFilter
+            }()
+
+            guard inKomaAlbum || isRAF || (exif?.isFujifilm == true && matchesModel) else {
+                continue
+            }
+
+            let id = "photos:\(asset.localIdentifier):\(resource.type.rawValue)"
+            lock.withLock { resources[id] = resource }
+            let captured = exif?.captured ?? asset.creationDate.map { CaptureTime(date: $0) }
+            out.append(
+                ImportItem(
+                    id: id,
+                    name: resource.originalFilename,
+                    size: nil,
+                    captured: captured,
+                    camera: exif?.model ?? modelFilter
+                )
+            )
+        }
+
+        let scopeLabel = modelFilter ?? "Fujifilm"
+        log("Photos: \(out.count) matching \(scopeLabel) files")
+        return out
+    }
+
+    func thumbnail(for item: ImportItem) async throws -> Data? {
+        guard let r = resource(item), let head = await Self.head(of: r, bytes: 65_536) else { return nil }
+        if let thumb = ExifReader.read(head)?.thumbnail { return thumb }
+        if item.name.uppercased().hasSuffix(".RAF"),
+           let range = ExifReader.rafEmbeddedJPEG(head),
+           range.lowerBound < head.count {
+            return ExifReader.read(Data(head[range.lowerBound..<min(range.upperBound, head.count)]))?.thumbnail
+        }
+        return nil
+    }
+
+    func read(_ item: ImportItem, offset: Int, length: Int) async throws -> Data? {
+        guard offset == 0, let r = resource(item) else { return nil }
+        return await Self.head(of: r, bytes: length)
+    }
+
+    func download(_ item: ImportItem, to destination: URL, progress: @escaping @Sendable (Int, Int?) -> Void) async throws -> Int {
+        guard let r = resource(item) else {
+            throw ImportError.invalid("\(item.name) isn't in this listing")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        try await PHAssetResourceManager.default().writeData(for: r, toFile: destination, options: opts)
+        let size = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.intValue ?? 0
+        progress(size, size)
+        return size
+    }
+
+    func close() async {}
+
+    private func resource(_ item: ImportItem) -> PHAssetResource? {
+        lock.withLock { resources[item.id] }
+    }
+
+    /// Streams only the first `bytes` of a resource (downloading from iCloud if needed), cancelling once reached.
+    private static func head(of resource: PHAssetResource, bytes: Int) async -> Data? {
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        let manager = PHAssetResourceManager.default()
+        let acc = PhotoHeadAccumulator(limit: bytes)
+        let cancellation = PhotoDataRequestCancellation()
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+                let requestID = manager.requestData(
+                    for: resource,
+                    options: opts,
+                    dataReceivedHandler: { chunk in
+                        if acc.add(chunk) {
+                            cancellation.cancel(manager: manager)
+                            if let d = acc.finish() {
+                                cont.resume(returning: d.isEmpty ? nil : d)
+                            }
+                        }
+                    },
+                    completionHandler: { _ in
+                        if let d = acc.finish() {
+                            cont.resume(returning: d.isEmpty ? nil : d)
+                        }
+                    }
+                )
+                cancellation.setRequestID(requestID, manager: manager)
+            }
+        } onCancel: {
+            cancellation.cancel(manager: manager)
+        }
+    }
+}
+
+/// Collects streamed chunks up to `limit` and yields them at most once.
+nonisolated private final class PhotoHeadAccumulator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private var done = false
+    private let limit: Int
+
+    init(limit: Int) { self.limit = limit }
+
+    func add(_ chunk: Data) -> Bool {
+        lock.withLock {
+            guard !done else { return false }
+            data.append(chunk)
+            return data.count >= limit
+        }
+    }
+
+    func finish() -> Data? {
+        lock.withLock {
+            guard !done else { return nil }
+            done = true
+            return Data(data.prefix(limit))
+        }
+    }
+}
+
+/// Thread-safe handle for cancelling a `PHAssetResourceManager` data request even if cancelled before return.
+nonisolated private final class PhotoDataRequestCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requestID: PHAssetResourceDataRequestID?
+    private var shouldCancel = false
+
+    func setRequestID(_ id: PHAssetResourceDataRequestID, manager: PHAssetResourceManager) {
+        guard id != PHInvalidAssetResourceDataRequestID else { return }
+        let cancelNow = lock.withLock { () -> Bool in
+            requestID = id
+            return shouldCancel
+        }
+        if cancelNow {
+            manager.cancelDataRequest(id)
+        }
+    }
+
+    func cancel(manager: PHAssetResourceManager) {
+        let id = lock.withLock { () -> PHAssetResourceDataRequestID? in
+            shouldCancel = true
+            return requestID
+        }
+        if let id {
+            manager.cancelDataRequest(id)
+        }
+    }
+}
+#endif

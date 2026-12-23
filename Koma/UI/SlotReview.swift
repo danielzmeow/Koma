@@ -17,36 +17,56 @@ struct SlotReview: View {
     var body: some View {
         let diff = SlotDiff.compare(before: studio.cameraSlots.map(SlotFields.init(snapshot:)),
                                     after: change.targets, sourceA: "Camera", sourceB: "Proposed")
+        let canApply = studio.isUSBConnected && !studio.isWorkingOnSlots && !diff.identical && !diff.slots.isEmpty
+
+        #if os(macOS)
+        VStack(spacing: 0) {
+            HStack {
+                Text("Review Changes")
+                    .font(.headline)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+
+            Divider()
+
+            Form {
+                reviewSections(diff: diff)
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button {
+                    studio.apply(change)
+                    dismiss()
+                } label: {
+                    if case .restore = change.operation {
+                        Text("Restore")
+                    } else {
+                        Text("Write")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canApply)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
+        .frame(width: 480, height: 460)
+        #else
         NavigationStack {
             List {
-                Section {
-                    Label("Current slots will be backed up before writing.", systemImage: "externaldrive.badge.timemachine")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                if case .restore(let backup) = change.operation {
-                    Section("Restore backup") {
-                        Text(backup.model)
-                        Text(backup.at).font(.caption.monospacedDigit())
-                    }
-                }
-                ForEach(diff.slots, id: \.slot) { slot in
-                    Section("C\(slot.slot) · \(slot.beforeName) → \(slot.afterName)") {
-                        if slot.identical { Text("No changes") }
-                        ForEach(slot.changes, id: \.field) { field in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(field.field.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption).foregroundStyle(.secondary)
-                                Text("\(field.before) → \(field.after)")
-                            }
-                        }
-                    }
-                }
+                reviewSections(diff: diff)
             }
             .navigationTitle("Review Changes")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -65,13 +85,46 @@ struct SlotReview: View {
                     }
                     .fontWeight(.semibold)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots || diff.identical || diff.slots.isEmpty)
+                    .disabled(!canApply)
                 }
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 460, idealWidth: 520, minHeight: 380, idealHeight: 500)
-        #endif
         .presentationSizing(.form)
+        #endif
+    }
+
+    @ViewBuilder
+    private func reviewSections(diff: PairwiseSlotDiff) -> some View {
+        Section {
+            Label("Current slots will be backed up before writing.", systemImage: "externaldrive.badge.timemachine")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+
+        if case .restore(let backup) = change.operation {
+            Section("Restore backup") {
+                LabeledContent("Camera", value: backup.model)
+                LabeledContent("Timestamp") {
+                    Text(backup.at)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+
+        ForEach(diff.slots, id: \.slot) { slot in
+            Section("C\(slot.slot) · \(slot.beforeName) → \(slot.afterName)") {
+                if slot.identical {
+                    Text("No changes")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(slot.changes, id: \.field) { field in
+                    LabeledContent(field.field.replacingOccurrences(of: "_", with: " ").capitalized) {
+                        Text("\(field.before) → \(field.after)")
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
     }
 }

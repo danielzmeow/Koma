@@ -18,14 +18,13 @@ struct MacSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Pull Limit", selection: Binding(
+                Picker("Import Limit", selection: Binding(
                     get: { transfer.lastCountLimit ?? 0 },
                     set: { transfer.lastCountLimit = ($0 == 0) ? nil : $0 }
                 )) {
-                    Text("Last 10").tag(10)
-                    Text("Last 30").tag(30)
-                    Text("Last 100").tag(100)
-                    Text("All").tag(0)
+                    Text("Recent 30").tag(30)
+                    Text("Recent 100").tag(100)
+                    Text("All Photos").tag(0)
                 }
 
                 Toggle("Include RAW files", isOn: $transfer.includeRAW)
@@ -33,7 +32,7 @@ struct MacSettingsView: View {
             } header: {
                 Text("Import & Transfer")
             } footer: {
-                Text("File-kind filters apply to the next camera listing and folder import.")
+                Text("Applies to Photos Library scans, camera listings, and folder imports. Choose All Photos to scan your entire Apple Photos Library.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

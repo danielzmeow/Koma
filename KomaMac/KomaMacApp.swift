@@ -8,6 +8,7 @@
 
 import AppKit
 import Combine
+import Observation
 import SwiftUI
 
 enum MacSidebarItem: String, CaseIterable, Identifiable, Hashable {
@@ -38,14 +39,17 @@ enum MacSidebarItem: String, CaseIterable, Identifiable, Hashable {
 }
 
 @MainActor
-final class MacAppCommandsState: ObservableObject {
-    @Published var selectedItem: MacSidebarItem = .transfer
-    @Published var isInspectorPresented = true
+@Observable
+final class MacAppCommandsState {
+    var selectedItem: MacSidebarItem = .transfer
+    var isInspectorPresented = true
 
-    @Published var pendingConnectUSB = false
-    @Published var pendingImportFolder = false
-    @Published var pendingNewRecipe = false
+    var pendingConnectUSB = false
+    var pendingImportFolder = false
+    var pendingImportPhotos = false
+    var pendingNewRecipe = false
 
+    @ObservationIgnored
     let exportSelectedSignal = PassthroughSubject<Void, Never>()
 }
 
@@ -54,7 +58,7 @@ struct KomaMacApp: App {
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
     @StateObject private var transfer = PhotoTransferService()
     @StateObject private var studio = CameraStudioService()
-    @StateObject private var commands = MacAppCommandsState()
+    @State private var commands = MacAppCommandsState()
 
     var body: some Scene {
         Window("Koma", id: "main") {
@@ -89,6 +93,13 @@ struct KomaMacApp: App {
                     commands.pendingImportFolder = true
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Button("Import from Photos Library…") {
+                    commands.selectedItem = .transfer
+                    commands.pendingImportPhotos = true
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(transfer.isImporting)
 
                 Button("Reload Library") {
                     transfer.reloadLibrary()
@@ -134,9 +145,7 @@ struct KomaMacApp: App {
                 Divider()
 
                 Button(commands.isInspectorPresented ? "Hide Inspector" : "Show Inspector") {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        commands.isInspectorPresented.toggle()
-                    }
+                    commands.isInspectorPresented.toggle()
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
                 .disabled(commands.selectedItem != .transfer)

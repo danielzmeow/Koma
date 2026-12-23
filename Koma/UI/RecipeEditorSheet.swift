@@ -55,94 +55,176 @@ struct RecipeEditorSheet: View {
         _why = State(initialValue: existing?.why ?? "")
     }
 
+    private var sheetTitle: String {
+        existing == nil ? String(localized: "New Recipe") : String(localized: "Edit Recipe")
+    }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Identity") {
-                    TextField("Recipe Name", text: $name)
-                    TextField("Short Note (optional)", text: $why)
-                }
-
-                Section("Film & Texture") {
-                    Picker("Film Simulation", selection: $filmSim) {
-                        ForEach(FilmSimulation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Picker("Dynamic Range", selection: $dynamicRange) {
-                        ForEach(DynamicRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Picker("Grain", selection: $grain) {
-                        ForEach(Grain.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Picker("Color Chrome", selection: $colorChrome) {
-                        ForEach(Effect.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Picker("Color Chrome FX Blue", selection: $colorChromeFxBlue) {
-                        ForEach(Effect.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                }
-
-                Section("White Balance") {
-                    Picker("Mode", selection: $whiteBalance) {
-                        ForEach(WhiteBalance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    if whiteBalance == .kelvin {
-                        Stepper("Kelvin: \(kelvin)K", value: $kelvin, in: 2500...10000, step: 100)
-                    }
-                    Stepper("Shift R: \(wbShiftR)", value: $wbShiftR, in: -9...9)
-                    Stepper("Shift B: \(wbShiftB)", value: $wbShiftB, in: -9...9)
-                }
-
-                Section("Tone & Detail") {
-                    Stepper("Highlight: \(String(format: "%+.1f", highlight))", value: $highlight, in: -2...4, step: 0.5)
-                    Stepper("Shadow: \(String(format: "%+.1f", shadow))", value: $shadow, in: -2...4, step: 0.5)
-                    Stepper("Color: \(color)", value: $color, in: -4...4)
-                    Stepper("Sharpness: \(sharpness)", value: $sharpness, in: -4...4)
-                    Stepper("Noise Reduction: \(noiseReduction)", value: $noiseReduction, in: -4...4)
-                    Stepper("Clarity: \(clarity)", value: $clarity, in: -5...5)
-                }
-            }
-            .navigationTitle(existing == nil ? String(localized: "New Recipe") : String(localized: "Edit Recipe"))
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let recipe = Recipe(
-                            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "Untitled") : name,
-                            filmSim: filmSim,
-                            grain: grain,
-                            colorChrome: colorChrome,
-                            colorChromeFxBlue: colorChromeFxBlue,
-                            whiteBalance: whiteBalance,
-                            kelvin: whiteBalance == .kelvin ? kelvin : 0,
-                            wbShiftR: wbShiftR,
-                            wbShiftB: wbShiftB,
-                            dynamicRange: dynamicRange,
-                            highlight: highlight,
-                            shadow: shadow,
-                            color: color,
-                            sharpness: sharpness,
-                            noiseReduction: noiseReduction,
-                            clarity: clarity,
-                            why: why
-                        )
-                        onSave(recipe)
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                    .keyboardShortcut(.defaultAction)
-                }
-            }
-        }
         #if os(macOS)
-        .frame(minWidth: 500, idealWidth: 560, minHeight: 560, idealHeight: 680)
-        #elseif os(iOS)
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(sheetTitle)
+                    .font(.headline)
+                Spacer()
+                let swatch = FilmEmulsionStyle.swatch(for: filmSim)
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(swatch.color)
+                        .frame(width: 3, height: 11)
+                    Text(filmSim.rawValue)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.komaSubtleFill, in: Capsule())
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+
+            Divider()
+
+            recipeForm
+                .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") { saveRecipe() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
+        .frame(width: 500, height: 640)
+        #else
+        NavigationStack {
+            recipeForm
+                .navigationTitle(sheetTitle)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { saveRecipe() }
+                            .fontWeight(.semibold)
+                            .keyboardShortcut(.defaultAction)
+                    }
+                }
+        }
         .presentationSizing(.page)
         #endif
+    }
+
+    private var recipeForm: some View {
+        Form {
+            Section("Identity") {
+                TextField("Recipe Name", text: $name)
+                TextField("Short Note (optional)", text: $why)
+            }
+
+            Section("Film & Texture") {
+                Picker("Film Simulation", selection: $filmSim) {
+                    ForEach(FilmSimulation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Dynamic Range", selection: $dynamicRange) {
+                    ForEach(DynamicRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Grain", selection: $grain) {
+                    ForEach(Grain.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Color Chrome", selection: $colorChrome) {
+                    ForEach(Effect.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Color Chrome FX Blue", selection: $colorChromeFxBlue) {
+                    ForEach(Effect.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+            }
+
+            Section("White Balance") {
+                Picker("Mode", selection: $whiteBalance) {
+                    ForEach(WhiteBalance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if whiteBalance == .kelvin {
+                    intStepperRow("Kelvin", value: $kelvin, in: 2500...10000, step: 100) { "\($0)K" }
+                }
+                intStepperRow("Shift R", value: $wbShiftR, in: -9...9) { PhotoFormatting.signedHalf($0) }
+                intStepperRow("Shift B", value: $wbShiftB, in: -9...9) { PhotoFormatting.signedHalf($0) }
+            }
+
+            Section("Tone & Detail") {
+                doubleStepperRow("Highlight", value: $highlight, in: -2...4, step: 0.5)
+                doubleStepperRow("Shadow", value: $shadow, in: -2...4, step: 0.5)
+                intStepperRow("Color", value: $color, in: -4...4) { PhotoFormatting.signedHalf($0) }
+                intStepperRow("Sharpness", value: $sharpness, in: -4...4) { PhotoFormatting.signedHalf($0) }
+                intStepperRow("Noise Reduction", value: $noiseReduction, in: -4...4) { PhotoFormatting.signedHalf($0) }
+                intStepperRow("Clarity", value: $clarity, in: -5...5) { PhotoFormatting.signedHalf($0) }
+            }
+        }
+    }
+
+    private func intStepperRow(
+        _ title: LocalizedStringKey,
+        value: Binding<Int>,
+        in range: ClosedRange<Int>,
+        step: Int = 1,
+        formatted: (Int) -> String
+    ) -> some View {
+        Stepper(value: value, in: range, step: step) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 8)
+                Text(formatted(value.wrappedValue))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func doubleStepperRow(
+        _ title: LocalizedStringKey,
+        value: Binding<Double>,
+        in range: ClosedRange<Double>,
+        step: Double = 0.5
+    ) -> some View {
+        Stepper(value: value, in: range, step: step) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 8)
+                Text(String(format: "%+.1f", value.wrappedValue))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func saveRecipe() {
+        let recipe = Recipe(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "Untitled") : name,
+            filmSim: filmSim,
+            grain: grain,
+            colorChrome: colorChrome,
+            colorChromeFxBlue: colorChromeFxBlue,
+            whiteBalance: whiteBalance,
+            kelvin: whiteBalance == .kelvin ? kelvin : 0,
+            wbShiftR: wbShiftR,
+            wbShiftB: wbShiftB,
+            dynamicRange: dynamicRange,
+            highlight: highlight,
+            shadow: shadow,
+            color: color,
+            sharpness: sharpness,
+            noiseReduction: noiseReduction,
+            clarity: clarity,
+            why: why
+        )
+        onSave(recipe)
+        dismiss()
     }
 }

@@ -23,7 +23,7 @@ private struct EditingRecipeItem: Identifiable {
 
 struct MacRecipesView: View {
     @ObservedObject var studio: CameraStudioService
-    @ObservedObject var commands: MacAppCommandsState
+    var commands: MacAppCommandsState
 
     @State private var showingNewRecipe = false
     @State private var editingRecipe: EditingRecipeItem?
@@ -133,17 +133,14 @@ struct MacRecipesView: View {
             RecipeEditorSheet { recipe in
                 studio.addRecipe(recipe)
             }
-            .frame(width: 540, height: 660)
         }
         .sheet(item: $editingRecipe) { item in
             RecipeEditorSheet(existing: item.recipe) { updated in
                 studio.updateRecipe(item.recipe, with: updated)
             }
-            .frame(width: 540, height: 660)
         }
         .sheet(item: $change) { pending in
             SlotReview(studio: studio, change: pending)
-                .frame(minWidth: 500, minHeight: 460)
         }
         .sheet(isPresented: $showingCategoryEditor) {
             categoryEditorSheet
@@ -614,91 +611,100 @@ struct MacRecipesView: View {
         let wbShort = "R\(PhotoFormatting.signedHalf(recipe.wbShiftR)) B\(PhotoFormatting.signedHalf(recipe.wbShiftB))"
         let toneShort = "H\(Self.signedHalf(recipe.highlight)) S\(Self.signedHalf(recipe.shadow))"
 
-        return HStack(spacing: 0) {
-            Rectangle()
-                .fill(swatch.color)
-                .frame(width: 4)
-
-            VStack(alignment: .leading, spacing: 0) {
-                if let data = note.cover, let image = KomaImage(data: data) {
-                    Image(komaImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(height: 100)
-                        .frame(maxWidth: .infinity)
-                        .clipped()
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center, spacing: 6) {
-                        Text(recipe.name)
-                            .font(.system(size: 16.5, weight: .bold, design: .serif))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if note.favorite {
-                            Image(systemName: "star.fill")
-                                .font(.caption2)
-                                .foregroundStyle(Color.komaWaiting)
-                        }
-                        Spacer(minLength: 4)
-                        recipeActionMenu(recipe, note: note)
-                    }
-
-                    HStack(spacing: 6) {
-                        KomaTagPill(text: recipe.filmSim.rawValue, color: swatch.color)
-                        KomaTagPill(text: recipe.dynamicRange.rawValue, color: .secondary, monospaced: true)
-                        if !note.category.isEmpty {
-                            KomaTagPill(text: note.category, color: .accentColor, icon: "tag.fill")
-                        }
-                    }
-
-                    if !recipe.why.isEmpty {
-                        Text(recipe.why)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-
-                    KomaTelemetryWell(cells: [
-                        .init(label: "WB SHIFT", value: wbShort),
-                        .init(label: "TONE", value: toneShort),
-                        .init(
-                            label: "GRAIN",
-                            value: recipe.grain == .off
-                                ? String(localized: "Off")
-                                : recipe.grain.rawValue.replacingOccurrences(of: " ", with: "·")
-                        ),
-                    ])
-
-                    HStack(spacing: 8) {
-                        Menu {
-                            ForEach(1...7, id: \.self) { slot in
-                                Button("Load into C\(slot)") {
-                                    change = SlotChange(operation: .write(recipe, slot))
-                                }
-                            }
-                        } label: {
-                            Label("Load C1–C7", systemImage: "square.and.arrow.down.on.square")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .menuStyle(.button)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
-
-                        Button {
-                            studio.applyLiveLook(recipe)
-                        } label: {
-                            Label("Try Live", systemImage: "dial.medium")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
-                    }
-                }
-                .padding(14)
+        return VStack(alignment: .leading, spacing: 0) {
+            if let data = note.cover, let image = KomaImage(data: data) {
+                Image(komaImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(height: 100)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
             }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 7) {
+                    Text(swatch.code)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(swatch.color, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+                    Text(recipe.filmSim.rawValue)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    Text(recipe.dynamicRange.rawValue)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+
+                    Spacer(minLength: 4)
+
+                    if note.favorite {
+                        Image(systemName: "star.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.komaWaiting)
+                    }
+
+                    recipeActionMenu(recipe, note: note)
+                }
+
+                Text(recipe.name)
+                    .font(.system(size: 17, weight: .bold, design: .serif))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                if !note.category.isEmpty {
+                    KomaTagPill(text: note.category, color: .accentColor, icon: "tag.fill")
+                }
+
+                if !recipe.why.isEmpty {
+                    Text(recipe.why)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                KomaTelemetryWell(cells: [
+                    .init(label: "WB SHIFT", value: wbShort),
+                    .init(label: "TONE", value: toneShort),
+                    .init(
+                        label: "GRAIN",
+                        value: recipe.grain == .off
+                            ? String(localized: "Off")
+                            : recipe.grain.rawValue.replacingOccurrences(of: " ", with: "·")
+                    ),
+                ])
+
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(1...7, id: \.self) { slot in
+                            Button("Load into C\(slot)") {
+                                change = SlotChange(operation: .write(recipe, slot))
+                            }
+                        }
+                    } label: {
+                        Label("Load C1–C7", systemImage: "square.and.arrow.down.on.square")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+
+                    Button {
+                        studio.applyLiveLook(recipe)
+                    } label: {
+                        Label("Try Live", systemImage: "dial.medium")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+                }
+            }
+            .padding(14)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(Color.komaSurface)

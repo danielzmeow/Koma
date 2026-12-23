@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
 struct MacRootView: View {
     @ObservedObject var transfer: PhotoTransferService
     @ObservedObject var studio: CameraStudioService
-    @ObservedObject var commands: MacAppCommandsState
+    var commands: MacAppCommandsState
 
     var body: some View {
         NavigationSplitView {
@@ -79,6 +79,21 @@ struct MacRootView: View {
                     MacStatusLED(tint: status.tint, label: status.label, isBusy: status.isBusy)
                     Spacer(minLength: 4)
                     Button {
+                        commands.selectedItem = .transfer
+                        if !transfer.isImporting {
+                            transfer.selectedRoute = .photos
+                            transfer.importFromPhotosLibrary()
+                        }
+                    } label: {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(transfer.isImporting)
+                    .help("Import from Photos Library (⇧⌘P)")
+                    .accessibilityLabel("Import from Photos Library")
+
+                    Button {
                         MacLibraryActions.revealRoot()
                     } label: {
                         Image(systemName: "folder")
@@ -92,7 +107,6 @@ struct MacRootView: View {
                 .padding(.vertical, 10)
             }
         }
-        .background(.bar)
     }
 
     private var hardwareStatus: (tint: Color, label: String, isBusy: Bool) {
@@ -115,7 +129,14 @@ struct MacRootView: View {
         if transfer.isLoadingLibrary {
             return (.komaWaiting, String(localized: "Loading Library…"), true)
         }
-        return (.secondary, String(localized: "Ready"), false)
+        let count = transfer.frames.count
+        if count == 0 {
+            return (.secondary, String(localized: "No frames yet"), false)
+        }
+        let label = count == 1
+            ? String(localized: "1 frame")
+            : String(localized: "\(count) frames")
+        return (.secondary, label, false)
     }
 }
 
@@ -124,7 +145,7 @@ struct MacRootView: View {
 private struct MacTransferView: View {
     @ObservedObject var transfer: PhotoTransferService
     @ObservedObject var studio: CameraStudioService
-    @ObservedObject var commands: MacAppCommandsState
+    @Bindable var commands: MacAppCommandsState
 
     @State private var showingFolderPicker = false
     @State private var showingExportPicker = false
@@ -187,7 +208,7 @@ private struct MacTransferView: View {
         }
         let total = transfer.frames.count
         if total == 0 {
-            return String(localized: "USB-C camera transfer & SD card library")
+            return String(localized: "Photos Library, USB-C camera & SD card transfer")
         }
         let selected = selectedFrames.count
         if selected > 0 {
@@ -315,6 +336,9 @@ private struct MacTransferView: View {
         .onChange(of: commands.pendingImportFolder) { _, pending in
             if pending { consumePendingTransferCommands() }
         }
+        .onChange(of: commands.pendingImportPhotos) { _, pending in
+            if pending { consumePendingTransferCommands() }
+        }
         .onReceive(commands.exportSelectedSignal) { _ in
             guard !selectedFrames.isEmpty else { return }
             exportTargets = selectedFrames
@@ -343,6 +367,13 @@ private struct MacTransferView: View {
                 showingFolderPicker = true
             }
         }
+        if commands.pendingImportPhotos {
+            commands.pendingImportPhotos = false
+            if !transfer.isImporting {
+                transfer.selectedRoute = .photos
+                transfer.importFromPhotosLibrary()
+            }
+        }
     }
 
     // MARK: - Inspector
@@ -356,7 +387,6 @@ private struct MacTransferView: View {
                 onRevealInFinder: { MacLibraryActions.reveal([frame.primary.url]) },
                 onDelete: { confirmDeletion(of: [frame]) }
             )
-            .id(frame.id)
         } else {
             ContentUnavailableView(
                 "No Selection",
@@ -372,6 +402,15 @@ private struct MacTransferView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                transfer.selectedRoute = .photos
+                transfer.importFromPhotosLibrary()
+            } label: {
+                Label("Read Photos", systemImage: "photo.on.rectangle.angled")
+            }
+            .help("Scan Fujifilm photos and Koma album from Photos Library (⇧⌘P)")
+            .disabled(!canStartImport)
+
             Button {
                 transfer.selectedRoute = .usb
                 transfer.connectUSB()
@@ -415,11 +454,11 @@ private struct MacTransferView: View {
                 .help("Delete selected frames from Koma")
                 .disabled(transfer.isSavingLocal)
             }
+        }
 
+        ToolbarItem(placement: .primaryAction) {
             Button {
-                withAnimation(.snappy(duration: 0.18)) {
-                    commands.isInspectorPresented.toggle()
-                }
+                commands.isInspectorPresented.toggle()
             } label: {
                 Label("Inspector", systemImage: "sidebar.trailing")
             }
@@ -480,7 +519,22 @@ private struct MacTransferView: View {
     }
 
     private var sourceStrip: some View {
-        HStack(spacing: 14) {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 165), spacing: 12)],
+            alignment: .leading,
+            spacing: 12
+        ) {
+            sourceCompactCard(
+                icon: "photo.on.rectangle.angled",
+                tint: .accentColor,
+                title: String(localized: "Photos Library"),
+                detail: String(localized: "Scan Apple Photos, iCloud Photos, and your Koma album for Fujifilm shots."),
+                buttonTitle: String(localized: "Read Photos Library")
+            ) {
+                transfer.selectedRoute = .photos
+                transfer.importFromPhotosLibrary()
+            }
+
             sourceCompactCard(
                 icon: "cable.connector",
                 tint: .komaActive,
@@ -513,29 +567,32 @@ private struct MacTransferView: View {
         buttonTitle: String,
         action: @escaping () -> Void
     ) -> some View {
-        HStack(alignment: .center, spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 40, height: 40)
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.headline)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
 
-            Spacer(minLength: 8)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
 
             Button(buttonTitle, action: action)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .komaCard(cornerRadius: 12, padding: 14, bordered: true)
     }
 
@@ -704,13 +761,7 @@ private struct MacTransferView: View {
             }
 
             if transfer.frames.isEmpty {
-                ContentUnavailableView(
-                    "No Frames Yet",
-                    systemImage: "photo.on.rectangle.angled",
-                    description: Text("Connect a Fujifilm camera over USB-C, choose an SD card folder, or drop a folder into this window.")
-                )
-                .frame(maxWidth: .infinity, minHeight: 240)
-                .komaCard(cornerRadius: 12, padding: 20, bordered: true)
+                emptyLibraryState
             } else if filteredFrames.isEmpty {
                 ContentUnavailableView {
                     Label("No Matching Frames", systemImage: "line.3.horizontal.decrease.circle")
@@ -734,6 +785,36 @@ private struct MacTransferView: View {
                 }
             }
         }
+    }
+
+    private var emptyLibraryState: some View {
+        ContentUnavailableView {
+            Label("No Frames Yet", systemImage: "photo.on.rectangle.angled")
+        } description: {
+            Text("Scan your Photos Library for Fujifilm shots, import an SD card folder, or connect a camera over USB-C.")
+        } actions: {
+            HStack(spacing: 10) {
+                Button("Scan Photos Library") {
+                    transfer.selectedRoute = .photos
+                    transfer.importFromPhotosLibrary()
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("Import Folder…") {
+                    showingFolderPicker = true
+                }
+                .buttonStyle(.bordered)
+
+                Button("Connect USB-C Camera") {
+                    transfer.selectedRoute = .usb
+                    transfer.connectUSB()
+                }
+                .buttonStyle(.bordered)
+            }
+            .disabled(!canStartImport)
+        }
+        .frame(maxWidth: .infinity, minHeight: 240)
+        .komaCard(cornerRadius: 12, padding: 20, bordered: true)
     }
 
     private var filmFilterBar: some View {
@@ -957,11 +1038,14 @@ private struct MacTransferView: View {
         withAnimation(.snappy(duration: 0.16)) {
             transfer.selectedLocalIDs = [frame.id]
             inspectedFrameID = frame.id
+        }
+        if !commands.isInspectorPresented {
             commands.isInspectorPresented = true
         }
     }
 
     private func toggleFrameSelection(_ frame: LocalFrame) {
+        var shouldShowInspector = false
         withAnimation(.snappy(duration: 0.16)) {
             if transfer.selectedLocalIDs.contains(frame.id) {
                 transfer.selectedLocalIDs.remove(frame.id)
@@ -971,8 +1055,11 @@ private struct MacTransferView: View {
             } else {
                 transfer.selectedLocalIDs.insert(frame.id)
                 inspectedFrameID = frame.id
-                commands.isInspectorPresented = true
+                shouldShowInspector = true
             }
+        }
+        if shouldShowInspector && !commands.isInspectorPresented {
+            commands.isInspectorPresented = true
         }
     }
 

@@ -94,6 +94,26 @@ struct PhotosSelectionCheckBadge: View {
     }
 }
 
+// MARK: - Shared In-Memory Thumbnail Cache
+
+final class KomaThumbnailCache: @unchecked Sendable {
+    static let shared = KomaThumbnailCache()
+
+    private let cache: NSCache<NSString, KomaImage> = {
+        let c = NSCache<NSString, KomaImage>()
+        c.countLimit = 400
+        return c
+    }()
+
+    func image(forKey key: String) -> KomaImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func setImage(_ image: KomaImage, forKey key: String) {
+        cache.setObject(image, forKey: key as NSString)
+    }
+}
+
 // MARK: - 2-Column Leica Frame Card
 
 struct GalleryFrameCard: View {
@@ -105,6 +125,21 @@ struct GalleryFrameCard: View {
     var onInspectRaw: ((ImportedPhoto) -> Void)? = nil
 
     @State private var preview: KomaImage?
+
+    init(
+        photo: ImportedPhoto,
+        pairedRaw: ImportedPhoto?,
+        isSelecting: Bool,
+        isSelected: Bool,
+        onInspectRaw: ((ImportedPhoto) -> Void)? = nil
+    ) {
+        self.photo = photo
+        self.pairedRaw = pairedRaw
+        self.isSelecting = isSelecting
+        self.isSelected = isSelected
+        self.onInspectRaw = onInspectRaw
+        _preview = State(initialValue: KomaThumbnailCache.shared.image(forKey: "grid:\(photo.id)"))
+    }
 
     private var stemName: String {
         (photo.fileName as NSString).deletingPathExtension
@@ -131,23 +166,19 @@ struct GalleryFrameCard: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             ZStack {
-                GeometryReader { geo in
-                    if let preview {
-                        Image(komaImage: preview)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                    } else {
-                        Rectangle()
-                            .fill(Color.komaSurface)
-                            .overlay {
-                                Image(systemName: photo.kind == .movie ? "video.fill" : "photo")
-                                    .foregroundStyle(.tertiary)
-                            }
+                Color.komaSurface
+                    .aspectRatio(4 / 3, contentMode: .fit)
+                    .overlay {
+                        if let preview {
+                            Image(komaImage: preview)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image(systemName: photo.kind == .movie ? "video.fill" : "photo")
+                                .foregroundStyle(.tertiary)
+                        }
                     }
-                }
-                .aspectRatio(4 / 3, contentMode: .fit)
+                    .clipped()
 
                 // Photos.app translucent selection wash
                 Color.white
@@ -219,11 +250,15 @@ struct GalleryFrameCard: View {
             .padding(.horizontal, 2)
         }
         .task(id: photo.id) {
-            guard preview == nil else { return }
+            let cacheKey = "grid:\(photo.id)"
+            if let cached = KomaThumbnailCache.shared.image(forKey: cacheKey) {
+                preview = cached
+                return
+            }
             let thumbnailURL = photo.thumbnailURL
             let fileURL = photo.url
             let kind = photo.kind
-            preview = await Task.detached(priority: .utility) { () -> KomaImage? in
+            let decoded = await Task.detached(priority: .utility) { () -> KomaImage? in
                 if let thumbnailURL {
                     return Self.downsampledImage(from: thumbnailURL, maxPixelSize: 640)
                 }
@@ -237,6 +272,10 @@ struct GalleryFrameCard: View {
                 }
                 return nil
             }.value
+            if let decoded {
+                KomaThumbnailCache.shared.setImage(decoded, forKey: cacheKey)
+            }
+            preview = decoded
         }
     }
 
@@ -302,31 +341,27 @@ struct RemoteThumbCell: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         ZStack {
-            GeometryReader { geo in
-                if let thumbImage {
-                    Image(komaImage: thumbImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                } else {
-                    Rectangle()
-                        .fill(Color.komaSubtleFill)
-                        .overlay {
-                            VStack(spacing: 4) {
-                                Image(systemName: item.kind == .movie ? "video.fill" : "photo")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(item.name)
-                                    .font(.system(size: 8.5, design: .monospaced))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                            }
-                            .padding(4)
+            Color.komaSubtleFill
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    if let thumbImage {
+                        Image(komaImage: thumbImage)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        VStack(spacing: 4) {
+                            Image(systemName: item.kind == .movie ? "video.fill" : "photo")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(item.name)
+                                .font(.system(size: 8.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
                         }
+                        .padding(4)
+                    }
                 }
-            }
-            .aspectRatio(1, contentMode: .fit)
+                .clipped()
 
             Color.white
                 .opacity(isSelected ? (colorScheme == .dark ? 0.14 : 0.24) : 0)

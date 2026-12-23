@@ -267,6 +267,26 @@ struct PhotoInspectorContent: View {
     @State private var isLoadingPreview = false
     @State private var copiedSummary = false
 
+    init(
+        frame: LocalFrame,
+        onQuickLook: (() -> Void)? = nil,
+        onRevealInFinder: (() -> Void)? = nil,
+        onSaveToPhotos: (() -> Void)? = nil,
+        onDelete: (() -> Void)? = nil,
+        isSavingToPhotos: Bool = false
+    ) {
+        self.frame = frame
+        self.onQuickLook = onQuickLook
+        self.onRevealInFinder = onRevealInFinder
+        self.onSaveToPhotos = onSaveToPhotos
+        self.onDelete = onDelete
+        self.isSavingToPhotos = isSavingToPhotos
+        let photoID = frame.primary.id
+        let cached = KomaThumbnailCache.shared.image(forKey: "inspector:\(photoID)")
+            ?? KomaThumbnailCache.shared.image(forKey: "grid:\(photoID)")
+        _previewImage = State(initialValue: cached)
+    }
+
     private var photo: ImportedPhoto { frame.primary }
     private var exif: ExifInfo? { photo.exif ?? frame.raw?.exif }
 
@@ -314,38 +334,38 @@ struct PhotoInspectorContent: View {
 
     private var photoStage: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        let stageContent = ZStack {
-            shape.fill(Color.black.opacity(0.88))
-
-            if let previewImage {
-                Image(komaImage: previewImage)
-                    .resizable()
-                    .scaledToFit()
-                    .padding(6)
-            } else if photo.kind == .movie {
-                VStack(spacing: 8) {
-                    Image(systemName: "video.fill")
+        let stageContent = Color.black.opacity(0.88)
+            .aspectRatio(4 / 3, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: 240)
+            .overlay {
+                if let previewImage {
+                    Image(komaImage: previewImage)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(6)
+                } else if photo.kind == .movie {
+                    VStack(spacing: 8) {
+                        Image(systemName: "video.fill")
+                            .font(.system(size: 28, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text("Video preview unavailable")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .padding(24)
+                } else if isLoadingPreview {
+                    ProgressView()
+                        .tint(.white)
+                } else {
+                    Image(systemName: "photo")
                         .font(.system(size: 28, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Text("Video preview unavailable")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(.white.opacity(0.5))
                 }
-                .padding(24)
-            } else if isLoadingPreview {
-                ProgressView()
-                    .tint(.white)
-            } else {
-                Image(systemName: "photo")
-                    .font(.system(size: 28, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
             }
-        }
-        .frame(maxWidth: .infinity, minHeight: 190, maxHeight: 280)
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(Color.komaHairline, lineWidth: 1)
-        }
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(Color.komaHairline, lineWidth: 1)
+            }
         .overlay(alignment: .topLeading) {
             Text(formatBadge)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -611,13 +631,23 @@ struct PhotoInspectorContent: View {
             previewImage = nil
             return
         }
-        isLoadingPreview = true
+        let inspectorKey = "inspector:\(photo.id)"
+        if let cached = KomaThumbnailCache.shared.image(forKey: inspectorKey) {
+            previewImage = cached
+            return
+        }
+        if let gridCached = KomaThumbnailCache.shared.image(forKey: "grid:\(photo.id)") {
+            previewImage = gridCached
+        } else {
+            previewImage = nil
+            isLoadingPreview = true
+        }
         defer { isLoadingPreview = false }
         let url = photo.url
         let fallbackURL = photo.thumbnailURL
         let kind = photo.kind
 
-        previewImage = await Task.detached(priority: .userInitiated) { () -> KomaImage? in
+        let decoded = await Task.detached(priority: .userInitiated) { () -> KomaImage? in
             if let image = Self.downsampledImage(from: url, maxPixelSize: 1400) {
                 return image
             }
@@ -633,6 +663,11 @@ struct PhotoInspectorContent: View {
             }
             return nil
         }.value
+        guard !Task.isCancelled else { return }
+        if let decoded {
+            KomaThumbnailCache.shared.setImage(decoded, forKey: inspectorKey)
+            previewImage = decoded
+        }
     }
 
     nonisolated private static func downsampledImage(from url: URL, maxPixelSize: Int) -> KomaImage? {

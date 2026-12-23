@@ -17,8 +17,8 @@ struct RootView: View {
     // UIViewControllerRepresentable tab scaffold; each tab and the accessory bar
     // observe only the state they need.
     private let model = AppModel.shared
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var selection: KomaTab = .camera
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    @State private var selection: KomaTab = UIDevice.current.userInterfaceIdiom == .pad ? .transfer : .camera
     @State private var showingPairingSheet = false
     @State private var showingManualWifiSheet = false
     @State private var manualSSID = ""
@@ -26,7 +26,7 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if horizontalSizeClass == .regular {
+            if isPad {
                 KomaSplitRootView(model: model, selectedTab: $selection)
             } else {
                 NativeTabContainer(
@@ -46,10 +46,16 @@ struct RootView: View {
             }
         }
         .tint(.primary)
-        .sheet(isPresented: $showingPairingSheet) {
+        .sheet(isPresented: Binding(
+            get: { !isPad && showingPairingSheet },
+            set: { showingPairingSheet = $0 }
+        )) {
             PairingView()
         }
-        .sheet(isPresented: $showingManualWifiSheet) {
+        .sheet(isPresented: Binding(
+            get: { !isPad && showingManualWifiSheet },
+            set: { showingManualWifiSheet = $0 }
+        )) {
             NavigationStack {
                 Form {
                     Section("Camera Wi-Fi") {
@@ -89,7 +95,7 @@ struct RootView: View {
             case "transfer": selection = .transfer
             case "studio": selection = .studio
             case "settings": selection = .settings
-            default: selection = .camera
+            default: selection = isPad ? .transfer : .camera
             }
         }
     }
