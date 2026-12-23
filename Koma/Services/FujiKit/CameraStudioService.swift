@@ -12,8 +12,11 @@
 import Combine
 import Foundation
 import FujiKit
+#if os(iOS)
 import Photos
+#endif
 
+#if os(iOS)
 struct SavedSettingsBackup: Identifiable, Equatable {
     let url: URL
     let name: String
@@ -23,6 +26,7 @@ struct SavedSettingsBackup: Identifiable, Equatable {
 
     var id: String { url.path }
 }
+#endif
 
 struct RenderedRawOutput: Identifiable {
     let id = UUID()
@@ -96,8 +100,9 @@ final class CameraStudioService: ObservableObject {
     @Published private(set) var rawConvStatus: String?
     @Published private(set) var rawConvError: String?
 
-    // MARK: 4. BLE Settings Backup & .dat Inspector
+    // MARK: 4. BLE Settings Backup & .dat Inspector (iOS)
 
+    #if os(iOS)
     @Published private(set) var isBackingUpBLE = false
     @Published private(set) var bleBackupBytes = 0
     @Published private(set) var bleBackupStatus: String?
@@ -106,6 +111,7 @@ final class CameraStudioService: ObservableObject {
     @Published private(set) var inspectedProbe: FujiSettingsFile.Probe?
     @Published private(set) var inspectedFile: FujiSettingsFile?
     @Published private(set) var inspectedFileName: String?
+    #endif
 
     var onLog: ((String) -> Void)?
 
@@ -120,7 +126,9 @@ final class CameraStudioService: ObservableObject {
         if let data = try? Data(contentsOf: Self.notesURL) {
             notes = (try? JSONDecoder().decode([Recipe: RecipeNote].self, from: data)) ?? [:]
         }
+        #if os(iOS)
         reloadSavedBackups()
+        #endif
     }
 
     // MARK: - 1. Film Simulation Analytics (LookCounts)
@@ -533,6 +541,54 @@ final class CameraStudioService: ObservableObject {
         }
     }
 
+    /// Cancels in-flight USB and RAW converter sessions and awaits disconnect for clean teardown.
+    func closeAllSessions() async {
+        usbConnectTask?.cancel()
+        usbConnectTask = nil
+        rawConnectTask?.cancel()
+        rawConnectTask = nil
+        isConnectingUSB = false
+        isWorkingOnSlots = false
+        isConnectingRawConv = false
+        isRawConvBusy = false
+        await disconnectUSBRecipes(clearMessages: true)
+        await disconnectRawConverter(clearMessages: true)
+    }
+
+    /// Synchronous app-termination helper that clears state immediately and dispatches session disconnects.
+    func shutdownForTermination() {
+        usbConnectTask?.cancel()
+        usbConnectTask = nil
+        usbStateTask?.cancel()
+        usbStateTask = nil
+        rawConnectTask?.cancel()
+        rawConnectTask = nil
+        isConnectingUSB = false
+        isWorkingOnSlots = false
+        isConnectingRawConv = false
+        isRawConvBusy = false
+
+        let link = activeCameraLink
+        let converter = rawConverter
+        activeCameraLink = nil
+        rawConverter = nil
+        cameraSlots = []
+        lastSlotBackupURL = nil
+        isUSBConnected = false
+        isUsingDemoUSB = false
+        usbLinkState = .searching
+        rawConvCameraInfo = nil
+        loadedRAFResult = nil
+        loadedRAFName = nil
+
+        if link != nil || converter != nil {
+            Task {
+                await link?.disconnect()
+                await converter?.disconnect()
+            }
+        }
+    }
+
     func loadRAFForConversion(url: URL, securityScoped: Bool = true) {
         guard let conv = rawConverter else {
             rawConvError = String(localized: "Connect your camera in USB RAW CONV. mode first.")
@@ -608,6 +664,7 @@ final class CameraStudioService: ObservableObject {
                 self.rawConvStatus = String(localized: "Rendered \"\(recipe.name)\" in \(secs)s")
                 self.log("X-Processor rendered \(recipe.name) in \(Int(result.totalMs))ms")
 
+                #if os(iOS)
                 if saveToPhotos {
                     let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
                     if status == .authorized || status == .limited {
@@ -616,6 +673,9 @@ final class CameraStudioService: ObservableObject {
                         }
                     }
                 }
+                #else
+                _ = saveToPhotos
+                #endif
             } catch {
                 self.rawConvError = "\(error)"
                 self.rawConvStatus = nil
@@ -623,6 +683,7 @@ final class CameraStudioService: ObservableObject {
         }
     }
 
+    #if os(iOS)
     // MARK: - 4. BLE Settings Backup & .dat Inspector (over Koma's shared BLE link)
 
     func backupSettingsOverBLE(using camera: RegisteredCamera?, cameraName: String) {
@@ -707,6 +768,8 @@ final class CameraStudioService: ObservableObject {
         }.sorted { $0.date > $1.date }
         savedBackups = items
     }
+
+    #endif
 
     // MARK: - Persistence helpers
 

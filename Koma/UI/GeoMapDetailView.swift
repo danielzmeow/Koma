@@ -38,15 +38,24 @@ struct GeoMapDetailView: View {
         }
     }
 
+    private var deviceLocationLabel: String {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return isLive ? String(localized: "iPad location") : String(localized: "Last iPad location")
+        }
+        return isLive ? String(localized: "iPhone location") : String(localized: "Last iPhone location")
+    }
+
     var body: some View {
         NavigationStack {
-            InteractiveMapView(
+            GeoMapCanvasView(
                 location: location,
+                placeName: placeName,
                 cameraName: cameraName,
                 sent: sent,
                 isLive: isLive,
-                styleMode: styleMode,
-                recenterTrigger: recenterTrigger
+                showsOverlayControls: false,
+                externalStyleMode: $styleMode,
+                externalRecenterTrigger: recenterTrigger
             )
             .ignoresSafeArea()
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -101,7 +110,7 @@ struct GeoMapDetailView: View {
                         Circle()
                             .fill(isLive ? Color.komaActive : Color.secondary)
                             .frame(width: 7, height: 7)
-                        Text(isLive ? String(localized: "iPhone location") : String(localized: "Last iPhone location"))
+                        Text(deviceLocationLabel)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
@@ -215,30 +224,58 @@ struct GeoMapDetailView: View {
     }
 }
 
-private struct InteractiveMapView: View {
+/// Reusable interactive MapKit canvas with live/last location pin, accuracy
+/// halo, optional map style switcher, recenter control, and compact LAT/LON/ALT overlay.
+struct GeoMapCanvasView: View {
     let location: CLLocation
+    let placeName: String?
     let cameraName: String?
     let sent: CLLocationCoordinate2D?
     let isLive: Bool
-    let styleMode: GeoMapDetailView.MapStyleMode
-    let recenterTrigger: Int
+    var showsOverlayControls: Bool = true
+    var externalStyleMode: Binding<GeoMapDetailView.MapStyleMode>? = nil
+    var externalRecenterTrigger: Int = 0
 
+    @State private var localStyleMode: GeoMapDetailView.MapStyleMode = .standard
+    @State private var localRecenterTrigger = 0
     @State private var cameraPosition: MapCameraPosition
+
+    private var activeStyleMode: GeoMapDetailView.MapStyleMode {
+        externalStyleMode?.wrappedValue ?? localStyleMode
+    }
+
+    private var styleBinding: Binding<GeoMapDetailView.MapStyleMode> {
+        externalStyleMode ?? $localStyleMode
+    }
+
+    private var activeRecenterTrigger: Int {
+        externalRecenterTrigger + localRecenterTrigger
+    }
+
+    private var deviceAnnotationTitle: String {
+        UIDevice.current.userInterfaceIdiom == .pad
+            ? String(localized: "iPad")
+            : String(localized: "iPhone")
+    }
 
     init(
         location: CLLocation,
+        placeName: String? = nil,
         cameraName: String?,
         sent: CLLocationCoordinate2D?,
         isLive: Bool,
-        styleMode: GeoMapDetailView.MapStyleMode,
-        recenterTrigger: Int
+        showsOverlayControls: Bool = true,
+        externalStyleMode: Binding<GeoMapDetailView.MapStyleMode>? = nil,
+        externalRecenterTrigger: Int = 0
     ) {
         self.location = location
+        self.placeName = placeName
         self.cameraName = cameraName
         self.sent = sent
         self.isLive = isLive
-        self.styleMode = styleMode
-        self.recenterTrigger = recenterTrigger
+        self.showsOverlayControls = showsOverlayControls
+        self.externalStyleMode = externalStyleMode
+        self.externalRecenterTrigger = externalRecenterTrigger
         let region = MKCoordinateRegion(
             center: location.coordinate,
             span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005)
@@ -247,38 +284,91 @@ private struct InteractiveMapView: View {
     }
 
     var body: some View {
-        Map(position: $cameraPosition) {
-            if location.horizontalAccuracy > 0 {
-                MapCircle(center: location.coordinate, radius: location.horizontalAccuracy)
-                    .foregroundStyle((isLive ? Color.komaActive : Color.secondary).opacity(0.14))
-                    .stroke((isLive ? Color.komaActive : Color.secondary).opacity(0.45), lineWidth: 1)
+        ZStack {
+            Map(position: $cameraPosition) {
+                if location.horizontalAccuracy > 0 {
+                    MapCircle(center: location.coordinate, radius: location.horizontalAccuracy)
+                        .foregroundStyle((isLive ? Color.komaActive : Color.secondary).opacity(0.14))
+                        .stroke((isLive ? Color.komaActive : Color.secondary).opacity(0.45), lineWidth: 1)
+                }
+
+                if let sent {
+                    Annotation("Last sent", coordinate: sent, anchor: .bottom) {
+                        Image(systemName: "camera.fill")
+                            .padding(6)
+                            .background(.regularMaterial, in: Circle())
+                            .padding(.bottom, 14)
+                    }
+                }
+
+                Annotation(deviceAnnotationTitle, coordinate: location.coordinate, anchor: .center) {
+                    ZStack {
+                        Circle()
+                            .fill((isLive ? Color.komaActive : Color.secondary).opacity(0.24))
+                            .frame(width: 38, height: 38)
+                        Circle()
+                            .fill(isLive ? Color.komaActive : Color.secondary)
+                            .frame(width: 14, height: 14)
+                            .overlay(Circle().strokeBorder(.white, lineWidth: 2.5))
+                            .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
+                    }
+                }
+            }
+            .mapStyle(resolvedMapStyle)
+            .mapControls {
+                MapCompass()
+                MapScaleView()
             }
 
-            if let sent {
-                Annotation("Last sent", coordinate: sent, anchor: .bottom) {
-                    Image(systemName: "camera.fill").padding(6)
-                        .background(.regularMaterial, in: Circle()).padding(.bottom, 14)
-                }
-            }
-            Annotation("iPhone", coordinate: location.coordinate, anchor: .center) {
-                ZStack {
-                    Circle()
-                        .fill((isLive ? Color.komaActive : Color.secondary).opacity(0.24))
-                        .frame(width: 38, height: 38)
-                    Circle()
-                        .fill(isLive ? Color.komaActive : Color.secondary)
-                        .frame(width: 14, height: 14)
-                        .overlay(Circle().strokeBorder(.white, lineWidth: 2.5))
-                        .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
+            if showsOverlayControls {
+                VStack {
+                    HStack(spacing: 10) {
+                        Picker("Map Style", selection: styleBinding.animation(.easeInOut(duration: 0.2))) {
+                            ForEach(GeoMapDetailView.MapStyleMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 240)
+                        .padding(4)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                        Spacer()
+
+                        Button {
+                            localRecenterTrigger += 1
+                        } label: {
+                            Image(systemName: "location.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(Color.komaHairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .accessibilityLabel("Recenter")
+                    }
+                    .padding(14)
+
+                    Spacer()
+
+                    KomaTelemetryWell(cells: [
+                        .init(label: "LAT", value: Self.compactCoord(location.coordinate.latitude, pos: "N", neg: "S")),
+                        .init(label: "LON", value: Self.compactCoord(location.coordinate.longitude, pos: "E", neg: "W")),
+                        .init(label: "ALT", value: "\(Int(location.altitude.rounded())) m"),
+                    ])
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.komaHairline, lineWidth: 1)
+                    )
+                    .padding(14)
                 }
             }
         }
-        .mapStyle(resolvedMapStyle)
-        .mapControls {
-            MapCompass()
-            MapScaleView()
-        }
-        .onChange(of: recenterTrigger) { _, _ in
+        .onChange(of: activeRecenterTrigger) { _, _ in
             let region = MKCoordinateRegion(
                 center: location.coordinate,
                 span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005)
@@ -290,10 +380,14 @@ private struct InteractiveMapView: View {
     }
 
     private var resolvedMapStyle: MapStyle {
-        switch styleMode {
+        switch activeStyleMode {
         case .standard: return .standard(elevation: .realistic)
         case .hybrid: return .hybrid(elevation: .realistic)
         case .imagery: return .imagery(elevation: .realistic)
         }
+    }
+
+    private static func compactCoord(_ value: Double, pos: String, neg: String) -> String {
+        String(format: "%.5f°%@", abs(value), value >= 0 ? pos : neg)
     }
 }

@@ -15,6 +15,7 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.openURL) private var openURL
+    @Environment(\.komaIsInSplitView) private var isInSplitView
 
     @State private var identityName = PairedCameraStore.identityName
     @State private var writesSpeed = PairedCameraStore.writesSpeed
@@ -24,8 +25,33 @@ struct SettingsView: View {
     @AppStorage("cameraFinish") private var cameraFinish = "automatic"
 
     var body: some View {
-        NavigationStack {
-            Form {
+        Group {
+            if isInSplitView {
+                settingsForm
+            } else {
+                NavigationStack {
+                    settingsForm
+                }
+            }
+        }
+        .onAppear { currentAppIcon = .current }
+        .onDisappear { PairedCameraStore.identityName = identityName }
+        .confirmationDialog(
+            "Forget \(model.camera.pairedCamera?.displayName ?? String(localized: "Camera"))?",
+            isPresented: $confirmingForget,
+            titleVisibility: .visible
+        ) {
+            Button("Forget Camera", role: .destructive) {
+                model.forgetCamera()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("You will need to pair again to resume automatic GPS tagging and BLE Wi-Fi wake.")
+        }
+    }
+
+    private var settingsForm: some View {
+        Form {
                 // MARK: - Koma Active & Demo Mode
                 Section {
                     Toggle(isOn: Binding(
@@ -149,8 +175,12 @@ struct SettingsView: View {
                     }
 
                     LabeledContent {
-                        Text(String(localized: "On My iPhone / Koma"))
-                            .foregroundStyle(.secondary)
+                        Text(
+                            UIDevice.current.userInterfaceIdiom == .pad
+                                ? String(localized: "On My iPad / Koma")
+                                : String(localized: "On My iPhone / Koma")
+                        )
+                        .foregroundStyle(.secondary)
                     } label: {
                         SettingsRowLabel(title: "Library Folder", icon: "folder.fill", color: .cyan)
                     }
@@ -284,21 +314,6 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(KomaBackground())
             .komaNavTitle("Settings")
-        }
-        .onAppear { currentAppIcon = .current }
-        .onDisappear { PairedCameraStore.identityName = identityName }
-        .confirmationDialog(
-            "Forget \(model.camera.pairedCamera?.displayName ?? String(localized: "Camera"))?",
-            isPresented: $confirmingForget,
-            titleVisibility: .visible
-        ) {
-            Button("Forget Camera", role: .destructive) {
-                model.forgetCamera()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("You will need to pair again to resume automatic GPS tagging and BLE Wi-Fi wake.")
-        }
     }
 
     private var authorizationLabel: String {

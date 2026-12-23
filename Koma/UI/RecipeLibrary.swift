@@ -3,29 +3,6 @@ import PhotosUI
 import FujiKit
 import UniformTypeIdentifiers
 
-struct RecipeNote: Codable {
-    var favorite = false
-    var category = ""
-    var cover: Data?
-}
-
-struct RecipeDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
-    let recipes: [Recipe]
-
-    init(_ recipes: [Recipe]) { self.recipes = recipes }
-
-    init(configuration: ReadConfiguration) throws {
-        recipes = try JSONDecoder().decode([Recipe].self, from: configuration.file.regularFileContents ?? Data())
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try FileWrapper(regularFileWithContents: encoder.encode(recipes))
-    }
-}
-
 /// Compact overflow menu (`⋯`) for secondary recipe actions so recipe cards stay uncluttered.
 struct RecipeActionMenu: View {
     @ObservedObject var studio: CameraStudioService
@@ -115,8 +92,10 @@ struct RecipeActionMenu: View {
                 .foregroundStyle(.primary)
                 .frame(width: 34, height: 34)
                 .komaGlassCircle(interactive: true)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
+        .hoverEffect(.highlight)
         .accessibilityLabel(String(localized: "Recipe Actions"))
         .photosPicker(isPresented: $showingPhotoPicker, selection: $picking, matching: .images)
         .alert("Category", isPresented: $editingCategory) {
@@ -162,96 +141,6 @@ struct RecipeActionMenu: View {
             defaultFilename: recipe.name
         ) { result in
             if case .failure(let failure) = result { error = failure.localizedDescription }
-        }
-    }
-}
-
-struct SlotChange: Identifiable {
-    enum Operation {
-        case write(Recipe, Int)
-        case restore(SlotBackup)
-    }
-    let id = UUID()
-    let operation: Operation
-
-    var targets: [SlotFields] {
-        switch operation {
-        case .write(let recipe, let slot): [SlotFields(slot: slot, recipe: recipe)]
-        case .restore(let backup): backup.slots.map(SlotFields.init(snapshot:))
-        }
-    }
-}
-
-struct SlotReview: View {
-    @ObservedObject var studio: CameraStudioService
-    let change: SlotChange
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        let diff = SlotDiff.compare(before: studio.cameraSlots.map(SlotFields.init(snapshot:)),
-                                    after: change.targets, sourceA: "Camera", sourceB: "Proposed")
-        NavigationStack {
-            List {
-                Section {
-                    Button {
-                        studio.apply(change)
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if case .restore = change.operation {
-                                Label("Restore Backup", systemImage: "arrow.counterclockwise")
-                            } else {
-                                Label("Write to Camera", systemImage: "square.and.arrow.down")
-                            }
-                            Spacer()
-                        }
-                        .font(.headline)
-                    }
-                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots || diff.identical || diff.slots.isEmpty)
-                } footer: {
-                    Text("Current slots will be backed up before writing.")
-                }
-
-                if case .restore(let backup) = change.operation {
-                    Section("Restore backup") {
-                        Text(backup.model)
-                        Text(backup.at).font(.caption.monospacedDigit())
-                    }
-                }
-                ForEach(diff.slots, id: \.slot) { slot in
-                    Section("C\(slot.slot) · \(slot.beforeName) → \(slot.afterName)") {
-                        if slot.identical { Text("No changes") }
-                        ForEach(slot.changes, id: \.field) { field in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(field.field.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption).foregroundStyle(.secondary)
-                                Text("\(field.before) → \(field.after)")
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Review Changes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        studio.apply(change)
-                        dismiss()
-                    } label: {
-                        if case .restore = change.operation {
-                            Text("Restore")
-                        } else {
-                            Text("Write")
-                        }
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots || diff.identical || diff.slots.isEmpty)
-                }
-            }
         }
     }
 }

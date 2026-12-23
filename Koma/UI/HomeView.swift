@@ -14,6 +14,8 @@ import UIKit
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.openURL) private var openURL
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.komaIsInSplitView) private var isInSplitView
     @Binding var selection: KomaTab
 
     @State private var showingPairing = false
@@ -23,10 +25,36 @@ struct HomeView: View {
     private var state: CameraConnectionState { model.camera.state }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                KomaBackground()
+        Group {
+            if isInSplitView {
+                homeContent
+            } else {
+                NavigationStack {
+                    homeContent
+                }
+            }
+        }
+        .sheet(isPresented: $showingPairing) { PairingView() }
+        .sheet(isPresented: $showingMapDetail) {
+            if let loc = model.location.location {
+                GeoMapDetailView(
+                    location: loc,
+                    placeName: model.location.placeName,
+                    cameraName: paired?.displayName,
+                    sent: model.camera.lastSentCoordinate,
+                    isLive: state == .ready
+                )
+            }
+        }
+    }
 
+    private var homeContent: some View {
+        ZStack {
+            KomaBackground()
+
+            if horizontalSizeClass == .regular {
+                regularCockpitLayout
+            } else {
                 VStack(spacing: 10) {
                     Spacer(minLength: 4)
 
@@ -47,49 +75,246 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
             }
-            .komaNavTitle {
-                if let paired {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        BrandWordmarkView(size: 14.5)
-                            .alignmentGuide(.firstTextBaseline) { d in d[.bottom] }
-                            .fixedSize()
-                        Text(CameraAssetCatalog.modelTitle(for: paired))
-                            .font(.system(size: 21, weight: .bold))
-                            .tracking(-0.3)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
-                } else {
-                    Text("Koma")
-                        .font(.system(size: 24, weight: .bold))
-                        .tracking(-0.4)
+        }
+        .komaNavTitle {
+            if let paired {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    BrandWordmarkView(size: 14.5)
+                        .alignmentGuide(.firstTextBaseline) { d in d[.bottom] }
+                        .fixedSize()
+                    Text(CameraAssetCatalog.modelTitle(for: paired))
+                        .font(.system(size: 21, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+            } else {
+                Text("Koma")
+                    .font(.system(size: 24, weight: .bold))
+                    .tracking(-0.4)
+                    .foregroundStyle(.primary)
+            }
+        }
+        .toolbar {
+            if #unavailable(iOS 26.0) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    statusAndLinkPill
                 }
             }
-            .toolbar {
-                if #unavailable(iOS 26.0) {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        statusAndLinkPill
-                    }
-                }
-                if paired != nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        homeResumeControl
-                    }
+            if paired != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    homeResumeControl
                 }
             }
         }
-        .sheet(isPresented: $showingPairing) { PairingView() }
-        .sheet(isPresented: $showingMapDetail) {
-            if let loc = model.location.location {
-                GeoMapDetailView(
-                    location: loc,
-                    placeName: model.location.placeName,
-                    cameraName: paired?.displayName,
-                    sent: model.camera.lastSentCoordinate,
-                    isLive: state == .ready
-                )
+    }
+
+    // MARK: - iPad Regular-Width 2-Column Cockpit
+
+    private var regularCockpitLayout: some View {
+        GeometryReader { geo in
+            let isSideBySide = geo.size.width >= 820
+            ScrollView(showsIndicators: false) {
+                if isSideBySide {
+                    HStack(alignment: .top, spacing: 20) {
+                        cockpitLeftColumn
+                            .frame(minWidth: 320, maxWidth: 400)
+
+                        cockpitRightMapPane(minHeight: max(500, geo.size.height - 48))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .padding(24)
+                    .padding(.bottom, isInSplitView ? 0 : 96)
+                } else {
+                    VStack(spacing: 18) {
+                        cockpitLeftColumn
+                        cockpitRightMapPane(minHeight: 380)
+                    }
+                    .padding(20)
+                    .padding(.bottom, isInSplitView ? 0 : 96)
+                }
             }
+        }
+    }
+
+    private var cockpitLeftColumn: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(spacing: 12) {
+                CameraModelStageView(
+                    pairedCamera: paired,
+                    state: state,
+                    accentTint: status.tint
+                )
+                .frame(maxWidth: .infinity)
+
+                HStack(spacing: 8) {
+                    statusDot
+                    Text(status.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if let paired {
+                        Text(paired.connectionDescription)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+            .komaCard(cornerRadius: 22, padding: 18)
+
+            if let banner = permissionBanner {
+                banner
+            }
+
+            cockpitTelemetryCard
+
+            cockpitQuickActions
+        }
+    }
+
+    @ViewBuilder
+    private var cockpitTelemetryCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let loc = model.location.location {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: state == .ready ? "mappin.and.ellipse" : "mappin.slash")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(state == .ready ? Color.komaActive : Color.komaWaiting)
+                    Text(model.location.placeName ?? Self.compactCoord(loc.coordinate))
+                        .font(.headline)
+                        .lineLimit(2)
+                    Spacer(minLength: 6)
+                    compactFreshness(loc, isOffline: state != .ready)
+                }
+
+                telemetryGrid(loc, dimmed: state != .ready)
+
+                if let sent = model.camera.lastSentCoordinate {
+                    LabeledContent("Last sent") {
+                        Text(String(format: "%.5f°, %.5f°", sent.latitude, sent.longitude))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: state == .ready ? "location.circle" : "camera.aperture")
+                        .font(.title3)
+                        .foregroundStyle(status.tint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(paired == nil ? String(localized: "Ready to Pair") : status.title)
+                            .font(.subheadline.weight(.semibold))
+                        Text(paired == nil ? String(localized: "Pair a Fujifilm body to start automatic geotagging and BLE Wi-Fi wake.") : status.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let message = model.camera.connectionError, state == .disconnected {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(Color.komaAlert)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .komaCard(cornerRadius: 22, padding: 16)
+    }
+
+    private var cockpitQuickActions: some View {
+        VStack(spacing: 10) {
+            if paired == nil {
+                Button { showingPairing = true } label: {
+                    Label("Pair a Fujifilm Camera", systemImage: "plus.circle.fill")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .hoverEffect(.highlight)
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        model.toggleBackgroundActive()
+                    } label: {
+                        Label(backgroundActiveLabel, systemImage: backgroundActiveIcon)
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(Color.komaPrimaryButtonFg)
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+
+                    Button {
+                        selection = .transfer
+                    } label: {
+                        Label("Transfer", systemImage: "square.and.arrow.down.on.square")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.komaHairline, lineWidth: 1)
+                            )
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                }
+
+                if state == .unauthorized {
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    } label: {
+                        Text("Open Settings")
+                    }
+                    .buttonStyle(GlassButtonStyle(prominent: false))
+                    .hoverEffect(.highlight)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cockpitRightMapPane(minHeight: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        if let loc = model.location.location {
+            GeoMapCanvasView(
+                location: loc,
+                placeName: model.location.placeName,
+                cameraName: paired?.displayName,
+                sent: model.camera.lastSentCoordinate,
+                isLive: state == .ready,
+                showsOverlayControls: true
+            )
+            .frame(minHeight: minHeight)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.komaHairline, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.06), radius: 14, y: 4)
+        } else {
+            VStack(spacing: 14) {
+                Image(systemName: paired == nil ? "map" : "location.magnifyingglass")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 64, height: 64)
+                    .background(Color.komaSubtleFill, in: Circle())
+
+                Text(paired == nil ? String(localized: "Live Geotag Map") : String(localized: "Waiting for GPS Fix"))
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+
+                Text(
+                    paired == nil
+                        ? String(localized: "Once paired, your live coordinates, accuracy ring, and last geotagged position appear here.")
+                        : String(localized: "Connect your camera over Bluetooth to begin streaming location updates.")
+                )
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 340)
+            }
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .background(Color.komaSurface, in: shape)
+            .overlay(shape.strokeBorder(Color.komaHairline, lineWidth: 1))
         }
     }
 

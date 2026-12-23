@@ -14,33 +14,49 @@ import Combine
 import Foundation
 import FujiKit
 import ImageIO
+#if os(iOS)
 import Photos
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import UniformTypeIdentifiers
 
 enum TransferRouteOption: String, CaseIterable, Identifiable {
+    #if os(iOS)
     case wifi = "Wi-Fi"
+    #endif
     case usb = "USB-C"
     case folder = "Folder"
+    #if os(iOS)
     case photos = "Photos"
+    #endif
 
     var id: String { rawValue }
 
     var symbolName: String {
         switch self {
+        #if os(iOS)
         case .wifi: return "wifi"
+        #endif
         case .usb: return "cable.connector"
         case .folder: return "folder"
+        #if os(iOS)
         case .photos: return "photo.on.rectangle"
+        #endif
         }
     }
 
     var subtitle: String {
         switch self {
+        #if os(iOS)
         case .wifi: return String(localized: "BLE wake + PTP/IP (JPEG & Video)")
+        #endif
         case .usb: return String(localized: "USB-C Card Reader (RAW + JPEG)")
         case .folder: return String(localized: "SD Card Reader / Files Folder")
+        #if os(iOS)
         case .photos: return String(localized: "Scan Fujifilm shots in Photos")
+        #endif
         }
     }
 }
@@ -122,18 +138,26 @@ final class PhotoTransferService: ObservableObject {
 
     // MARK: Published state
 
+    #if os(iOS)
     @Published var selectedRoute: TransferRouteOption = .wifi
+    #else
+    @Published var selectedRoute: TransferRouteOption = .usb
+    #endif
     @Published private(set) var wifiPhase: WifiConnectionPhase = .idle
     @Published private(set) var cameraPrompt: String?
+    #if os(iOS)
     @Published private(set) var wifiCredentials: CameraWifiCredentials?
     @Published private(set) var lastWifiCredentials: CameraWifiCredentials?
     @Published var photoSize: PhotoSize = .original
+    #endif
     @Published var includeMovies = false
     @Published var includeRAW = true
     @Published var lastCountLimit: Int? = 30
+    #if os(iOS)
     @Published var autoSaveToPhotos: Bool = PairedCameraStore.autoSaveToPhotos {
         didSet { PairedCameraStore.autoSaveToPhotos = autoSaveToPhotos }
     }
+    #endif
 
     // Active camera browse session (Wi-Fi or USB-C)
     @Published private(set) var remoteItems: [ImportItem] = [] {
@@ -145,7 +169,7 @@ final class PhotoTransferService: ObservableObject {
     }
     private(set) var remoteFrames: [PhotoFrame<ImportItem>] = []
     @Published private(set) var thumbnails: [String: Data] = [:]
-    @Published private(set) var thumbnailImages: [String: UIImage] = [:]
+    @Published private(set) var thumbnailImages: [String: KomaImage] = [:]
     @Published var selectedItemIDs: Set<String> = []
     @Published private(set) var isImporting = false
     private var importRoute: ImportRoute?
@@ -184,8 +208,10 @@ final class PhotoTransferService: ObservableObject {
     var onLog: ((String) -> Void)?
 
     // Active transport handles
+    #if os(iOS)
     private let network: CameraWifiSession.Network
     private var wifi: CameraWifiSession?
+    #endif
     private var activeUSBSource: ImageCaptureFileSource?
     private var activeTask: Task<Void, Never>?
     private var closing: Task<Void, Never>?
@@ -193,13 +219,20 @@ final class PhotoTransferService: ObservableObject {
     private var queuedThumbIDs: Set<String> = []
     private var thumbnailTask: Task<Void, Never>?
 
+    #if os(iOS)
     init(network: CameraWifiSession.Network = .init()) {
         self.network = network
         reloadLibrary()
     }
+    #else
+    init() {
+        reloadLibrary()
+    }
+    #endif
 
     // MARK: - Camera galleries
 
+    #if os(iOS)
     func connectWifi(_ access: CameraWifiSession.Access) {
         guard !isImporting else { return }
         disconnectCamera()
@@ -266,6 +299,7 @@ final class PhotoTransferService: ObservableObject {
             }
         }
     }
+    #endif
 
     func connectUSB() {
         guard !isImporting else { return }
@@ -356,7 +390,7 @@ final class PhotoTransferService: ObservableObject {
                 }
                 if self.thumbnails[item.id] != nil { continue }
                 if let data = try? await source.thumbnail(for: item), !data.isEmpty, !Task.isCancelled {
-                    let image = await Task.detached(priority: .utility) { UIImage(data: data) }.value
+                    let image = await Task.detached(priority: .utility) { KomaImage(data: data) }.value
                     if !Task.isCancelled {
                         self.thumbnails[item.id] = data
                         if let image {
@@ -397,12 +431,14 @@ final class PhotoTransferService: ObservableObject {
         selectedItemIDs.removeAll()
     }
 
+    #if os(iOS)
     func updatePhotoSize(_ size: PhotoSize) {
         photoSize = size
         if let camera = wifi?.camera {
             Task { await camera.setPhotoSize(size) }
         }
     }
+    #endif
 
     func downloadSelected() {
         let targets = remoteItems.filter { selectedItemIDs.contains($0.id) }
@@ -538,6 +574,7 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
+    #if os(iOS)
     func importFromPhotosLibrary(cameraModel: String) {
         guard !isImporting else { return }
         cancelActiveOperation()
@@ -579,6 +616,7 @@ final class PhotoTransferService: ObservableObject {
             _ = await self.runImporter(source: source, options: opts)
         }
     }
+    #endif
 
     @discardableResult
     private func runImporter(
@@ -619,10 +657,12 @@ final class PhotoTransferService: ObservableObject {
                     }
                 case .saved(let item, let url, let bytes, _):
                     log("Saved \(item.name) (\(bytes / 1024) KB)")
+                    #if os(iOS)
                     if autoSaveToPhotos, source.route != .photos, [.jpeg, .heif, .movie].contains(item.kind) {
                         do { try await saveToPhotosLibrary(url: url, kind: item.kind) }
                         catch { lastError = String(localized: "Saved in Koma only: \(error.localizedDescription)") }
                     }
+                    #endif
                 case .failed(let item, let reason):
                     log("Failed \(item.name): \(reason)")
                     if downloading == item.id { failed.append(item) }
@@ -669,9 +709,11 @@ final class PhotoTransferService: ObservableObject {
 
     // MARK: - Disconnect & Cleanup
 
+    #if os(iOS)
     func disconnectWifi() {
         if wifi != nil { disconnectCamera() }
     }
+    #endif
 
     func disconnectCamera() {
         // Forgetting a BLE camera must not cancel an independent local import.
@@ -682,6 +724,7 @@ final class PhotoTransferService: ObservableObject {
         let thumbnailsInFlight = thumbnailTask
         clearThumbnailQueue()
 
+        #if os(iOS)
         if let wifi {
             // A late join/rejoin must finish before leave, and leave must finish
             // before any later join, even for an immediate retry of the same SSID.
@@ -698,6 +741,14 @@ final class PhotoTransferService: ObservableObject {
             }
         }
         wifi = nil
+        #else
+        if let source = activeUSBSource {
+            closing = Task { [closing] in
+                await closing?.value
+                await source.close()
+            }
+        }
+        #endif
         activeUSBSource = nil
         listing = false
         retryFailed = nil
@@ -706,7 +757,9 @@ final class PhotoTransferService: ObservableObject {
         thumbnailImages = [:]
         selectedItemIDs = []
         cameraPrompt = nil
+        #if os(iOS)
         wifiCredentials = nil
+        #endif
         wifiPhase = .idle
         if !localImport { statusMessage = nil }
     }
@@ -733,6 +786,7 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
+    #if os(iOS)
     func saveToPhotosLibrary(url: URL, kind: ImportFileKind) async throws {
         try await saveToPhotosLibrary(files: [(url, kind)])
     }
@@ -754,6 +808,7 @@ final class PhotoTransferService: ObservableObject {
             }
         }
     }
+    #endif
 
     func deleteImportedPhotos(_ photos: [ImportedPhoto]) async {
         let fileManager = FileManager.default
@@ -790,6 +845,7 @@ final class PhotoTransferService: ObservableObject {
 
     // MARK: - Helpers
 
+    #if os(iOS)
     var isWifiConnected: Bool { wifi != nil && wifiPhase.isConnected }
 
     var activeOrLastWifiCredentials: CameraWifiCredentials? {
@@ -799,9 +855,12 @@ final class PhotoTransferService: ObservableObject {
     func clearLastWifiCredentials() {
         lastWifiCredentials = nil
     }
+    #endif
 
     private var currentCameraSource: (any PhotoSource)? {
+        #if os(iOS)
         if let camera = wifi?.camera, wifiPhase.isConnected { return camera }
+        #endif
         if let activeUSBSource, wifiPhase.isConnected { return activeUSBSource }
         return nil
     }
@@ -929,6 +988,7 @@ extension ImportLibrary {
     }
 }
 
+#if os(iOS)
 extension PhotoTransferService {
     var hasSampleFrames: Bool {
         importedDays.contains { $0.photos.contains { $0.route == "sample" } }
@@ -1083,6 +1143,7 @@ extension PhotoTransferService {
         return mutable as Data
     }
 }
+#endif
 
 /// Thin `PhotoSource` adapter so selective downloads and failed-item retries run
 /// through FujiKit's `PhotoImporter.run` while keeping the active camera session open.

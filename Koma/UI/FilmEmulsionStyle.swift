@@ -143,34 +143,56 @@ struct KomaPillSelector<Option: Identifiable & Hashable>: View {
     }
 }
 
+#if os(iOS)
 /// Unified left-aligned title sitting on the exact same horizontal row as
-/// right-side native toolbar items across all 4 Koma tabs (no wasted top row).
+/// right-side native toolbar items across all 4 Koma tabs on compact iPhone.
+/// Inside a regular-width split view on iPad, defers to standard navigation title
+/// placement so it never competes with the sidebar toggle.
 struct KomaLeadingNavTitleModifier<LeadingContent: View>: ViewModifier {
+    @Environment(\.komaIsInSplitView) private var isInSplitView
+    let standardTitle: LocalizedStringKey?
     @ViewBuilder let leading: () -> LeadingContent
 
     func body(content: Content) -> some View {
-        content
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if #available(iOS 26.0, *) {
-                    ToolbarItem(placement: .topBarLeading) {
-                        leading()
-                            .fixedSize()
+        if isInSplitView {
+            if let standardTitle {
+                content
+                    .navigationTitle(standardTitle)
+                    .toolbarTitleDisplayMode(.inline)
+            } else {
+                content
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .principal) {
+                            leading()
+                                .fixedSize()
+                        }
                     }
-                    .sharedBackgroundVisibility(.hidden)
-                } else {
-                    ToolbarItem(placement: .topBarLeading) {
-                        leading()
-                            .fixedSize()
+            }
+        } else {
+            content
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if #available(iOS 26.0, *) {
+                        ToolbarItem(placement: .topBarLeading) {
+                            leading()
+                                .fixedSize()
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .topBarLeading) {
+                            leading()
+                                .fixedSize()
+                        }
                     }
                 }
-            }
+        }
     }
 }
 
 extension View {
     func komaNavTitle(_ title: LocalizedStringKey) -> some View {
-        modifier(KomaLeadingNavTitleModifier {
+        modifier(KomaLeadingNavTitleModifier(standardTitle: title) {
             Text(title)
                 .font(.system(size: 24, weight: .bold))
                 .tracking(-0.4)
@@ -179,6 +201,8 @@ extension View {
     }
 
     func komaNavTitle<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
-        modifier(KomaLeadingNavTitleModifier(leading: content))
+        modifier(KomaLeadingNavTitleModifier(standardTitle: nil, leading: content))
     }
 }
+
+#endif
