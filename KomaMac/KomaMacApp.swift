@@ -66,6 +66,16 @@ struct KomaMacApp: App {
             MacRootView(transfer: transfer, studio: studio, commands: commands)
                 .frame(minWidth: 960, minHeight: 620)
                 .containerBackground(Color.komaMacCanvas, for: .window)
+                .onAppear {
+                    let studioService = studio
+                    let transferService = transfer
+                    transferService.onWillConnectUSB = { [weak studioService] in
+                        await studioService?.closeAllSessions()
+                    }
+                    studioService.onWillConnectUSB = { [weak transferService] in
+                        await transferService?.disconnectUSBIfNeeded()
+                    }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     studio.handleAppDidBecomeActive()
                 }

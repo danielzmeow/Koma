@@ -90,6 +90,12 @@ final class AppModel: ObservableObject {
         }
         transfer.onLog = { [weak self] line in self?.appendLog(line) }
         studio.onLog = { [weak self] line in self?.appendLog(line) }
+        transfer.onWillConnectUSB = { [weak self] in
+            await self?.studio.closeAllSessions()
+        }
+        studio.onWillConnectUSB = { [weak self] in
+            await self?.transfer.disconnectUSBIfNeeded()
+        }
 
         camera.objectWillChange
             .sink { [weak self] in Task { @MainActor in self?.refreshLiveActivity() } }

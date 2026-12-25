@@ -273,6 +273,8 @@ final class PhotoTransferService: ObservableObject {
     @Published private(set) var isLoadingLibrary = false
 
     var onLog: ((String) -> Void)?
+    /// Invoked right before opening a USB card-reader session so Studio can close any active USB RAW CONV. session.
+    var onWillConnectUSB: (@MainActor () async -> Void)?
 
     // Active transport handles
     #if os(iOS)
@@ -339,6 +341,8 @@ final class PhotoTransferService: ObservableObject {
         activeTask = Task { [weak self, closing] in
             await closing?.value
             guard let self, !Task.isCancelled else { return }
+            await self.onWillConnectUSB?()
+            guard !Task.isCancelled else { return }
             do {
                 let credentials: CameraWifiCredentials?
                 let name: String
@@ -403,6 +407,8 @@ final class PhotoTransferService: ObservableObject {
         activeTask = Task { [weak self, closing] in
             await closing?.value
             guard let self, !Task.isCancelled else { return }
+            await self.onWillConnectUSB?()
+            guard !Task.isCancelled else { return }
             do {
                 try await source.connect()
                 try Task.checkCancellation()
@@ -892,6 +898,13 @@ final class PhotoTransferService: ObservableObject {
         if wifi != nil || savedIdleTimerDisabled != nil { disconnectCamera() }
     }
     #endif
+
+    /// Releases any active or connecting USB card-reader session and waits for its ImageCaptureCore close to finish.
+    func disconnectUSBIfNeeded() async {
+        guard activeUSBSource != nil || wifiPhase == .connectingUSB else { return }
+        disconnectCamera()
+        await closing?.value
+    }
 
     func disconnectCamera() {
         // Forgetting a BLE camera must not cancel an independent local import.

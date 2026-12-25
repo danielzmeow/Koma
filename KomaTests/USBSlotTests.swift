@@ -31,11 +31,27 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
         var liveProps: [UInt16: Data] = [:]
         var selectSlotCalls = 0
         var writePropCalls = 0
+        var openCalls = 0
+        var closeCalls = 0
+        var activeTransacts = 0
+        var maxConcurrentTransacts = 0
+        var uploadedRAF: Data?
+        var profile: Data = FakeRawConvCamera.sampleProfile()
+        var pendingRenderHandle: UInt32?
+        var nextHandle: UInt32 = 0x9000_0001
+        var renderBytes: Data = FakeRawConvCamera.tinyJPEG(width: 3888, height: 2592)
     }
 
     private let state: Mutex<State>
+    private let transactDelay: Duration?
 
-    init(model: String, firmware: String, serial: String = "SN-TEST-001") {
+    init(
+        model: String,
+        firmware: String,
+        serial: String = "SN-TEST-001",
+        transactDelay: Duration? = nil
+    ) {
+        self.transactDelay = transactDelay
         var initial = State(model: model, firmware: firmware, serial: serial)
         for slot in 1...7 {
             let baseRecipe = Recipe(
@@ -71,6 +87,9 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
 
     var selectSlotCalls: Int { state.withLock { $0.selectSlotCalls } }
     var writePropCalls: Int { state.withLock { $0.writePropCalls } }
+    var openCalls: Int { state.withLock { $0.openCalls } }
+    var closeCalls: Int { state.withLock { $0.closeCalls } }
+    var maxConcurrentTransacts: Int { state.withLock { $0.maxConcurrentTransacts } }
 
     func mutateSlotName(_ slot: Int, to name: String) {
         state.withLock { $0.slotNames[slot] = PTPPack.string(name) }
@@ -80,10 +99,29 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
         state.withLock { $0.liveProps[id] }
     }
 
-    func open(timeout: Duration) async throws {}
-    func close() async {}
+    func open(timeout: Duration) async throws {
+        state.withLock { $0.openCalls += 1 }
+    }
+
+    func close() async {
+        state.withLock { $0.closeCalls += 1 }
+    }
 
     func transact(_ operation: UInt16, params: [UInt32], dataOut: Data?, timeout: Duration?) async throws -> PTPResult {
+        state.withLock { s in
+            s.activeTransacts += 1
+            if s.activeTransacts > s.maxConcurrentTransacts {
+                s.maxConcurrentTransacts = s.activeTransacts
+            }
+        }
+        defer {
+            state.withLock { s in
+                s.activeTransacts -= 1
+            }
+        }
+        if let transactDelay {
+            try await Task.sleep(for: transactDelay)
+        }
         switch operation {
         case PTP.Op.getDeviceInfo:
             let data = state.withLock { s -> Data in
@@ -92,7 +130,23 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
                 info.model = s.model
                 info.deviceVersion = s.firmware
                 info.serialNumber = s.serial
-                info.properties = [FujiProp.slot, FujiProp.name] + FujiProp.slotBlock + Array(LiveLook.writableCodes)
+                info.operations = [
+                    0x1001, 0x1002, 0x1003,
+                    FujiRawConverter.Op.getObjectHandles,
+                    FujiRawConverter.Op.getObject,
+                    FujiRawConverter.Op.getThumb,
+                    FujiRawConverter.Op.deleteObject,
+                    0x1015, 0x1016,
+                    FujiRawConverter.Op.sendObjectInfo,
+                    FujiRawConverter.Op.sendObject2,
+                ]
+                info.properties = [
+                    FujiProp.usbMode,
+                    FujiProp.slot,
+                    FujiProp.name,
+                    FujiRawConverter.Prop.startConversion,
+                    FujiRawConverter.Prop.profile,
+                ] + FujiProp.slotBlock + Array(LiveLook.writableCodes)
                 return info.encoded()
             }
             return PTPResult(code: PTP.Response.ok, data: data)
@@ -103,6 +157,12 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
             }
             let propID = UInt16(truncatingIfNeeded: rawID)
             let value: Data? = state.withLock { s in
+                if propID == FujiProp.usbMode {
+                    return PTPPack.u16(6)
+                }
+                if propID == FujiRawConverter.Prop.profile {
+                    return s.uploadedRAF != nil ? s.profile : nil
+                }
                 if propID == FujiProp.slot {
                     return PTPPack.u16(s.selectedSlot)
                 }
@@ -125,6 +185,17 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
             }
             let propID = UInt16(truncatingIfNeeded: rawID)
             let ok: Bool = state.withLock { s in
+                if propID == FujiRawConverter.Prop.profile {
+                    guard s.uploadedRAF != nil, dataOut.count == s.profile.count else { return false }
+                    s.profile = dataOut
+                    return true
+                }
+                if propID == FujiRawConverter.Prop.startConversion {
+                    guard s.uploadedRAF != nil else { return false }
+                    s.pendingRenderHandle = s.nextHandle
+                    s.nextHandle += 1
+                    return true
+                }
                 if propID == FujiProp.slot {
                     guard dataOut.count >= 2 else { return false }
                     let slot = Int(UInt16(dataOut[0]) | (UInt16(dataOut[1]) << 8))
@@ -151,6 +222,48 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
                 return false
             }
             return PTPResult(code: ok ? PTP.Response.ok : PTP.Response.devicePropNotSupported)
+
+        case FujiRawConverter.Op.sendObjectInfo:
+            return PTPResult(code: PTP.Response.ok)
+
+        case FujiRawConverter.Op.sendObject2:
+            guard let dataOut, !dataOut.isEmpty else {
+                return PTPResult(code: PTP.Response.generalError)
+            }
+            state.withLock { s in
+                s.uploadedRAF = dataOut
+                s.profile = FakeRawConvCamera.sampleProfile()
+                s.pendingRenderHandle = nil
+            }
+            return PTPResult(code: PTP.Response.ok)
+
+        case FujiRawConverter.Op.getObjectHandles:
+            let handlesData: Data = state.withLock { s in
+                var out = Data()
+                if let handle = s.pendingRenderHandle {
+                    var count = UInt32(1).littleEndian
+                    var h = handle.littleEndian
+                    out.append(Data(bytes: &count, count: 4))
+                    out.append(Data(bytes: &h, count: 4))
+                } else {
+                    var count = UInt32(0).littleEndian
+                    out.append(Data(bytes: &count, count: 4))
+                }
+                return out
+            }
+            return PTPResult(code: PTP.Response.ok, data: handlesData)
+
+        case FujiRawConverter.Op.getObject:
+            let bytes = state.withLock { $0.renderBytes }
+            return PTPResult(code: PTP.Response.ok, data: bytes)
+
+        case FujiRawConverter.Op.deleteObject:
+            state.withLock { s in
+                if let h = params.first, s.pendingRenderHandle == h {
+                    s.pendingRenderHandle = nil
+                }
+            }
+            return PTPResult(code: PTP.Response.ok)
 
         default:
             return PTPResult(code: PTP.Response.operationNotSupported)
@@ -184,6 +297,23 @@ struct USBSlotTests {
             usbLinkFactory: { log in
                 CameraLink(transport: transport, timing: .immediate, searchTimeout: .seconds(5), log: log)
             }
+        )
+    }
+
+    private func makeSharedTransportStudio(
+        dir: URL,
+        transport: FakeUSBPTPTransport
+    ) -> CameraStudioService {
+        let suite = "KomaUSBSharedTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(false, forKey: "koma.recipes.icloudSyncEnabled")
+        return CameraStudioService(
+            recipeDirectory: dir.appendingPathComponent("Recipes", isDirectory: true),
+            backupsDirectory: dir.appendingPathComponent("Backups", isDirectory: true),
+            defaults: defaults,
+            cloudSyncFactory: { _ in NoopRecipeCloudSync() },
+            usbTransportFactory: { transport }
         )
     }
 
@@ -366,5 +496,102 @@ struct USBSlotTests {
         #expect(transport.writePropCalls == writesBeforeApply)
 
         await studio.disconnectUSBRecipes()
+    }
+
+    @Test func recipesConnectionIsReusedByRawLabOverSingleUSBTransport() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-SHARED")
+        let studio = makeSharedTransportStudio(dir: dir, transport: transport)
+
+        studio.connectUSBRecipes()
+        let ready = await waitUntil { studio.isUSBConnected && studio.rawConvCameraInfo != nil && !studio.isUSBBusy }
+        #expect(ready)
+        #expect(transport.openCalls == 1)
+        #expect(transport.closeCalls == 0)
+        #expect(studio.cameraSlots.count == 7)
+        #expect(studio.rawConvCameraInfo?.model == "X100VI")
+
+        // Calling connectRawConverter while already sharing the session should not reopen USB.
+        studio.connectRawConverter()
+        #expect(transport.openCalls == 1)
+
+        // Load and render a .RAF using the already-open shared USB session.
+        let rafURL = dir.appendingPathComponent("DSCF0001.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X100VI").write(to: rafURL)
+        studio.loadRAFForConversion(url: rafURL, securityScoped: false)
+        let loaded = await waitUntil { studio.loadedRAFResult != nil && !studio.isUSBBusy }
+        #expect(loaded)
+        #expect(studio.rawConvError == nil)
+
+        let recipe = Recipe(name: "Classic Cuban", filmSim: .classicNeg, dynamicRange: .dr100)
+        studio.renderLoadedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+        let rendered = await waitUntil { !studio.renderedOutputs.isEmpty && !studio.isUSBBusy }
+        #expect(rendered)
+        #expect(studio.rawConvError == nil)
+        #expect(transport.openCalls == 1)
+
+        // Disconnecting from RAW Lab closes the single shared session and clears both workspaces.
+        await studio.disconnectRawConverter()
+        #expect(transport.closeCalls == 1)
+        #expect(!studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo == nil)
+        #expect(studio.cameraSlots.isEmpty)
+    }
+
+    @Test func rawLabConnectionIsReusedByRecipesOverSingleUSBTransport() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X-E5", firmware: "1.12", serial: "XE5-SHARED")
+        let studio = makeSharedTransportStudio(dir: dir, transport: transport)
+
+        studio.connectRawConverter()
+        let ready = await waitUntil { studio.rawConvCameraInfo != nil && studio.isUSBConnected && !studio.isUSBBusy }
+        #expect(ready)
+        #expect(transport.openCalls == 1)
+        #expect(studio.cameraSlots.count == 7)
+        #expect(studio.usbCameraModel == "X-E5")
+
+        // Recipes can immediately write a slot on the connection opened by RAW Lab.
+        let recipe = Recipe(name: "Reala Walk", filmSim: .realaAce, dynamicRange: .dr100)
+        studio.apply(SlotChange(operation: .write(recipe, 2)))
+        let wrote = await waitUntil { !studio.isUSBBusy }
+        #expect(wrote)
+        #expect(studio.slotError == nil)
+        #expect(studio.cameraSlots.first(where: { $0.slot == 2 })?.name == recipe.slotName)
+        #expect(transport.openCalls == 1)
+
+        await studio.disconnectUSBRecipes()
+        #expect(transport.closeCalls == 1)
+        #expect(!studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo == nil)
+    }
+
+    @Test func sharedTransportSerializesConcurrentTransactions() async throws {
+        let transport = FakeUSBPTPTransport(
+            model: "X100VI",
+            firmware: "1.32",
+            transactDelay: .milliseconds(20)
+        )
+        let shared = SharedUSBPTPTransport(base: transport)
+        try await shared.open(timeout: .seconds(2))
+
+        try await withThrowingTaskGroup(of: PTPResult.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    try await shared.command(PTP.Op.getDeviceInfo)
+                }
+            }
+            for try await result in group {
+                #expect(result.isOK)
+            }
+        }
+
+        #expect(transport.openCalls == 1)
+        #expect(transport.maxConcurrentTransacts == 1)
+        await shared.closeSession()
+        #expect(transport.closeCalls == 1)
     }
 }

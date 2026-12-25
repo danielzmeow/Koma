@@ -275,7 +275,7 @@ struct MacRecipesView: View {
                         Label("Undo C0", systemImage: "arrow.uturn.backward")
                     }
                     .help("Restore previous live C0 camera settings")
-                    .disabled(studio.isWorkingOnSlots)
+                    .disabled(studio.isUSBBusy)
                 }
 
                 Button {
@@ -284,7 +284,7 @@ struct MacRecipesView: View {
                     Label("Disconnect", systemImage: "cable.connector.slash")
                 }
                 .help("Disconnect USB-C camera")
-                .disabled(studio.isWorkingOnSlots)
+                .disabled(studio.isUSBBusy)
             } else {
                 Button {
                     studio.connectUSBRecipes()
@@ -466,7 +466,7 @@ struct MacRecipesView: View {
                         } label: {
                             Label("Restore Backup to Camera", systemImage: "arrow.counterclockwise")
                         }
-                        .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+                        .disabled(!studio.isUSBConnected || studio.isUSBBusy)
 
                         Button {
                             MacLibraryActions.reveal([backupURL])
@@ -524,7 +524,7 @@ struct MacRecipesView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
-            .disabled(studio.isWorkingOnSlots)
+            .disabled(studio.isUSBBusy)
         }
         .frame(width: 156, alignment: .leading)
         .padding(11)
@@ -801,7 +801,7 @@ struct MacRecipesView: View {
                     ),
                 ])
 
-                let canPush = studio.isUSBConnected && !studio.isWorkingOnSlots
+                let canPush = studio.isUSBConnected && !studio.isUSBBusy
                 HStack(spacing: 8) {
                     ZStack {
                         Label("Load C1–C7", systemImage: "square.and.arrow.down.on.square")
@@ -894,14 +894,14 @@ struct MacRecipesView: View {
                 }
             }
         }
-        .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+        .disabled(!studio.isUSBConnected || studio.isUSBBusy)
 
         Button {
             studio.applyLiveLook(recipe)
         } label: {
             Label("Try Live (C0)", systemImage: "dial.medium")
         }
-        .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+        .disabled(!studio.isUSBConnected || studio.isUSBBusy)
 
         Divider()
 
@@ -1285,7 +1285,7 @@ struct MacRawLabView: View {
                             MacRAFThumbnailCell(
                                 raf: raf,
                                 isActive: isActive,
-                                isDisabled: studio.rawConvCameraInfo == nil || studio.isRawConvBusy
+                                isDisabled: studio.rawConvCameraInfo == nil || studio.isUSBBusy
                             ) {
                                 studio.loadRAFForConversion(url: raf.url, securityScoped: false)
                                 loadRAFPreview(from: raf.url)
@@ -1397,7 +1397,7 @@ struct MacRawLabView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(KomaMacInkButtonStyle())
-                .disabled(studio.isRawConvBusy)
+                .disabled(studio.isUSBBusy)
             } else {
                 HStack(spacing: 8) {
                     Button {
@@ -1412,12 +1412,13 @@ struct MacRawLabView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(KomaMacInkButtonStyle())
-                    .disabled(studio.isRawConvBusy)
+                    .disabled(studio.isUSBBusy)
 
                     Button("Disconnect") {
                         Task { await studio.disconnectRawConverter() }
                     }
                     .buttonStyle(KomaMacSubtleButtonStyle())
+                    .disabled(studio.isUSBBusy)
                 }
             }
 
@@ -1445,7 +1446,7 @@ struct MacRawLabView: View {
         let canRender = studio.rawConvCameraInfo != nil
             && studio.loadedRAFResult != nil
             && activeRecipe != nil
-            && !studio.isRawConvBusy
+            && !studio.isUSBBusy
 
         return VStack(alignment: .leading, spacing: 14) {
             Text("Render Controls")
@@ -1610,7 +1611,7 @@ struct MacRawLabView: View {
         commands.pendingRawLabURL = nil
         loadRAFPreview(from: url, securityScoped: false)
         canvasMode = .raf
-        if studio.rawConvCameraInfo != nil && !studio.isRawConvBusy {
+        if studio.rawConvCameraInfo != nil && !studio.isUSBBusy {
             studio.loadRAFForConversion(url: url, securityScoped: false)
         }
     }

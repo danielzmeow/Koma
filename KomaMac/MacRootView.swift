@@ -216,14 +216,15 @@ struct MacRootView: View {
         if transfer.wifiPhase.isBusy {
             return (.komaWaiting, String(localized: "Connecting USB-C…"), true)
         }
+        if studio.isUSBConnected {
+            return (.komaActive, studio.usbCameraDisplayLabel ?? String(localized: "Camera Linked"), false)
+        }
         if let info = studio.rawConvCameraInfo {
-            return (.komaActive, info.model, false)
+            let label = info.firmware.isEmpty ? info.model : "\(info.model) · fw \(info.firmware)"
+            return (.komaActive, label, false)
         }
         if studio.isConnectingRawConv || studio.isConnectingUSB {
             return (.komaWaiting, String(localized: "Linking USB-C…"), true)
-        }
-        if studio.isUSBConnected {
-            return (.komaActive, studio.usbCameraDisplayLabel ?? String(localized: "Camera Linked"), false)
         }
         return (.secondary, String(localized: "No Camera Connected"), false)
     }

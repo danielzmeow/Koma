@@ -17,7 +17,7 @@ struct SlotReview: View {
     var body: some View {
         let diff = SlotDiff.compare(before: studio.cameraSlots.map(SlotFields.init(snapshot:)),
                                     after: change.targets, sourceA: "Camera", sourceB: "Proposed")
-        let canApply = studio.isUSBConnected && !studio.isWorkingOnSlots && !diff.identical && !diff.slots.isEmpty
+        let canApply = studio.isUSBConnected && !studio.isUSBBusy && !diff.identical && !diff.slots.isEmpty
 
         #if os(macOS)
         VStack(spacing: 0) {

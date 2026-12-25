@@ -1499,7 +1499,7 @@ struct RawLabWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
-                .disabled(studio.isRawConvBusy)
+                .disabled(studio.isUSBBusy)
             } else {
                 HStack(spacing: 10) {
                     Button {
@@ -1514,7 +1514,7 @@ struct RawLabWorkspaceView: View {
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .disabled(studio.isRawConvBusy)
+                    .disabled(studio.isUSBBusy)
 
                     Button {
                         Task { await studio.disconnectRawConverter() }
@@ -1528,6 +1528,7 @@ struct RawLabWorkspaceView: View {
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
+                    .disabled(studio.isUSBBusy)
                 }
             }
 

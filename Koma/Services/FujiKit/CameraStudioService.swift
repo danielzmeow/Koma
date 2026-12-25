@@ -37,6 +37,84 @@ struct RenderedRawOutput: Identifiable {
     let totalMs: Double
 }
 
+/// Coordinates one underlying `PTPTransport` so Recipes (`CameraLink`) and RAW Lab
+/// (`FujiRawConverter`) share a single `USB RAW CONV.` session without opening duplicate
+/// `ICDeviceBrowser` instances or interleaving PTP commands on the wire.
+actor SharedUSBPTPTransport: PTPTransport {
+    private let base: any PTPTransport
+    private let ownsBaseClose: Bool
+    private var isOpen: Bool
+    private var isClosed = false
+    private var wireBusy = false
+    private var wireWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(base: any PTPTransport, alreadyOpen: Bool = false, ownsBaseClose: Bool = true) {
+        self.base = base
+        self.isOpen = alreadyOpen
+        self.ownsBaseClose = ownsBaseClose
+    }
+
+    private func acquireWire() async {
+        if !wireBusy {
+            wireBusy = true
+            return
+        }
+        await withCheckedContinuation { cont in
+            wireWaiters.append(cont)
+        }
+    }
+
+    private func releaseWire() {
+        if !wireWaiters.isEmpty {
+            let next = wireWaiters.removeFirst()
+            next.resume()
+        } else {
+            wireBusy = false
+        }
+    }
+
+    func open(timeout: Duration) async throws {
+        await acquireWire()
+        defer { releaseWire() }
+        try Task.checkCancellation()
+        guard !isClosed else { throw CameraError.disconnected("session closed") }
+        if isOpen { return }
+        try await base.open(timeout: timeout)
+        isOpen = true
+    }
+
+    /// Individual clients (`CameraLink.disconnect`, `FujiRawConverter.disconnect`) must not
+    /// tear down the shared USB session; `CameraStudioService` closes it via `closeSession()`.
+    func close() async {}
+
+    func closeSession() async {
+        await acquireWire()
+        defer { releaseWire() }
+        guard !isClosed else { return }
+        isClosed = true
+        let shouldClose = ownsBaseClose && isOpen
+        isOpen = false
+        if shouldClose {
+            await base.close()
+        }
+    }
+
+    func transact(_ operation: UInt16, params: [UInt32], dataOut: Data?, timeout: Duration?) async throws -> PTPResult {
+        await acquireWire()
+        defer { releaseWire() }
+        try Task.checkCancellation()
+        guard !isClosed else { throw CameraError.disconnected("session closed") }
+        do {
+            return try await base.transact(operation, params: params, dataOut: dataOut, timeout: timeout)
+        } catch let error as CameraError {
+            if case .disconnected = error {
+                isOpen = false
+            }
+            throw error
+        }
+    }
+}
+
 @MainActor
 final class CameraStudioService: ObservableObject {
     // MARK: Directories
@@ -148,8 +226,21 @@ final class CameraStudioService: ObservableObject {
     @Published private(set) var inspectedFileName: String?
     #endif
 
-    var onLog: ((String) -> Void)?
+    /// True while any operation (connect, slot write, live C0 update, RAF upload/render) is using the shared USB link.
+    var isUSBBusy: Bool {
+        isConnectingUSB || isConnectingRawConv || isWorkingOnSlots || isRawConvBusy
+    }
 
+    var onLog: ((String) -> Void)?
+    /// Invoked right before opening a hardware USB RAW CONV. session so Transfer can release any USB card-reader session.
+    var onWillConnectUSB: (@MainActor () async -> Void)?
+
+    private enum SharedUSBPrimary {
+        case recipes
+        case rawLab
+    }
+
+    private var sharedUSBTransport: SharedUSBPTPTransport?
     private var activeCameraLink: (any CameraLinking)?
     private var usbStateTask: Task<Void, Never>?
     private var usbConnectTask: Task<Void, Never>?
@@ -157,17 +248,20 @@ final class CameraStudioService: ObservableObject {
     private var rawConnectTask: Task<Void, Never>?
     private let backupsDirectoryURL: URL
     private let usbLinkFactory: ((@escaping @Sendable (String) -> Void) -> any CameraLinking)?
+    private let usbTransportFactory: (() -> any PTPTransport)?
 
     init(
         recipeDirectory: URL? = nil,
         backupsDirectory: URL? = nil,
         defaults: UserDefaults = .standard,
         cloudSyncFactory: ((RecipeSyncStore) -> any RecipeCloudSyncing)? = nil,
-        usbLinkFactory: ((@escaping @Sendable (String) -> Void) -> any CameraLinking)? = nil
+        usbLinkFactory: ((@escaping @Sendable (String) -> Void) -> any CameraLinking)? = nil,
+        usbTransportFactory: (() -> any PTPTransport)? = nil
     ) {
         self.defaults = defaults
         self.backupsDirectoryURL = backupsDirectory ?? Self.backupsDir
         self.usbLinkFactory = usbLinkFactory
+        self.usbTransportFactory = usbTransportFactory
         let directory = recipeDirectory ?? PhotoTransferService.libraryRoot
         let store = RecipeSyncStore(directory: directory, starterRecipes: Self.starterRecipes)
         self.recipeSyncStore = store
@@ -326,22 +420,21 @@ final class CameraStudioService: ObservableObject {
     }
 
     func connectDemoSlots() {
-        connectUSBRecipesInternal(useDemo: true)
+        connectDemoSlotsInternal()
     }
 
     func connectUSBRecipes() {
-        connectUSBRecipesInternal(useDemo: false)
+        connectSharedUSB(primary: .recipes)
     }
 
-    private func connectUSBRecipesInternal(useDemo: Bool) {
+    private func connectDemoSlotsInternal() {
         usbConnectTask?.cancel()
+        rawConnectTask?.cancel()
         slotError = nil
         isConnectingUSB = true
         isWorkingOnSlots = true
-        isUsingDemoUSB = useDemo
-        slotStatusMessage = useDemo
-            ? String(localized: "Connecting to Demo X100VI…")
-            : String(localized: "Waiting for camera in USB RAW CONV. mode…")
+        isUsingDemoUSB = true
+        slotStatusMessage = String(localized: "Connecting to Demo X100VI…")
 
         usbConnectTask = Task { [weak self] in
             guard let self else { return }
@@ -350,29 +443,13 @@ final class CameraStudioService: ObservableObject {
                 self.isWorkingOnSlots = false
                 self.usbConnectTask = nil
             }
-            await self.disconnectUSBRecipes(clearMessages: false)
+            await self.disconnectSharedUSB(clearMessages: false)
             guard !Task.isCancelled else { return }
 
-            let logHandler: @Sendable (String) -> Void = { [weak self] msg in
-                Task { @MainActor [weak self] in self?.log("USB Recipe: \(msg)") }
-            }
-            let link: any CameraLinking
-            if useDemo {
-                link = MockCameraLink(scenario: .success, model: "X100VI")
-            } else if let usbLinkFactory = self.usbLinkFactory {
-                link = usbLinkFactory(logHandler)
-            } else {
-                link = CameraLink.usb(searchTimeout: .seconds(30), log: logHandler)
-            }
+            let link = MockCameraLink(scenario: .success, model: "X100VI")
             self.activeCameraLink = link
-
-            self.usbStateTask = Task { [weak self] in
-                for await state in link.state {
-                    await MainActor.run {
-                        self?.usbLinkState = state
-                    }
-                }
-            }
+            self.isUsingDemoUSB = true
+            self.observeUSBLinkState(link)
 
             do {
                 try await link.connect()
@@ -381,47 +458,22 @@ final class CameraStudioService: ObservableObject {
                 let backup = try await link.readSlots()
                 try Task.checkCancellation()
                 self.cameraSlots = backup.slots
-                let info = await link.deviceInfo
-                if useDemo {
-                    self.usbCameraModel = "Demo X100VI"
-                    self.usbCameraFirmware = nil
-                    self.usbWriteStatus = .verified
-                    self.findBackup(serial: backup.serial, firmware: backup.firmware)
-                    self.slotStatusMessage = String(localized: "Demo X100VI ready · \(backup.slots.count) slots")
-                } else {
-                    let rawModel = info?.model ?? backup.model
-                    let rawFirmware = info?.deviceVersion ?? backup.firmware ?? ""
-                    let rawSerial = info?.serialNumber ?? backup.serial
-                    let trimmedModel = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let trimmedFirmware = rawFirmware.trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.usbCameraModel = trimmedModel.isEmpty ? nil : trimmedModel
-                    self.usbCameraFirmware = trimmedFirmware.isEmpty ? nil : trimmedFirmware
-                    let writeStatus = CameraCompatibility.usbWriteStatus(model: rawModel, firmware: rawFirmware)
-                    self.usbWriteStatus = writeStatus
-                    self.findBackup(serial: rawSerial, firmware: rawFirmware)
-                    let name = self.usbCameraModel
-                    if writeStatus == .verified {
-                        if let name {
-                            self.slotStatusMessage = String(localized: "Connected to \(name)")
-                        } else {
-                            self.slotStatusMessage = String(localized: "Camera connected")
-                        }
-                    } else if let name {
-                        self.slotStatusMessage = String(localized: "Connected to \(name) (Read-only)")
-                    } else {
-                        self.slotStatusMessage = String(localized: "Camera connected (Read-only)")
-                    }
-                }
-                self.log("USB recipe link ready (\(useDemo ? "demo" : "hardware"))")
+                self.usbCameraModel = "Demo X100VI"
+                self.usbCameraFirmware = nil
+                self.usbWriteStatus = .verified
+                self.findBackup(serial: backup.serial, firmware: backup.firmware)
+                self.slotStatusMessage = String(localized: "Demo X100VI ready · \(backup.slots.count) slots")
+                self.log("USB recipe link ready (demo)")
             } catch is CancellationError {
-                await self.disconnectUSBRecipes(clearMessages: true)
+                await self.disconnectSharedUSB(clearMessages: true)
                 self.log("USB recipe connection cancelled")
             } catch {
                 if Task.isCancelled {
-                    await self.disconnectUSBRecipes(clearMessages: true)
+                    await self.disconnectSharedUSB(clearMessages: true)
                     return
                 }
                 self.isUSBConnected = false
+                self.isUsingDemoUSB = false
                 self.usbCameraModel = nil
                 self.usbCameraFirmware = nil
                 self.usbWriteStatus = nil
@@ -432,22 +484,286 @@ final class CameraStudioService: ObservableObject {
         }
     }
 
+    private func observeUSBLinkState(_ link: any CameraLinking) {
+        usbStateTask?.cancel()
+        usbStateTask = Task { [weak self] in
+            for await state in link.state {
+                await MainActor.run {
+                    self?.usbLinkState = state
+                }
+            }
+        }
+    }
+
+    private func connectSharedUSB(primary: SharedUSBPrimary) {
+        if !isUsingDemoUSB, sharedUSBTransport != nil {
+            if primary == .recipes, isUSBConnected { return }
+            if primary == .rawLab, rawConvCameraInfo != nil { return }
+        }
+        guard !isWorkingOnSlots, !isRawConvBusy else { return }
+
+        usbConnectTask?.cancel()
+        rawConnectTask?.cancel()
+
+        let reusingExistingSession = !isUsingDemoUSB && sharedUSBTransport != nil
+        if !reusingExistingSession || !isUSBConnected {
+            slotError = nil
+            isConnectingUSB = true
+        }
+        if !reusingExistingSession || rawConvCameraInfo == nil {
+            rawConvError = nil
+            isConnectingRawConv = true
+        }
+        isWorkingOnSlots = true
+        isRawConvBusy = true
+        isUsingDemoUSB = false
+        let waitingMessage = String(localized: "Waiting for camera in USB RAW CONV. mode…")
+        if !reusingExistingSession || !isUSBConnected {
+            slotStatusMessage = waitingMessage
+        }
+        if !reusingExistingSession || rawConvCameraInfo == nil {
+            rawConvStatus = waitingMessage
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isConnectingUSB = false
+                self.isConnectingRawConv = false
+                self.isWorkingOnSlots = false
+                self.isRawConvBusy = false
+                self.usbConnectTask = nil
+                self.rawConnectTask = nil
+            }
+
+            let reusableTransport = self.isUsingDemoUSB ? nil : self.sharedUSBTransport
+            if reusableTransport == nil {
+                await self.disconnectSharedUSB(clearMessages: false)
+                guard !Task.isCancelled else { return }
+                await self.onWillConnectUSB?()
+                guard !Task.isCancelled else { return }
+            }
+
+            let recipeLog: @Sendable (String) -> Void = { [weak self] msg in
+                Task { @MainActor [weak self] in self?.log("USB Recipe: \(msg)") }
+            }
+            let rawLog: @Sendable (String) -> Void = { [weak self] msg in
+                Task { @MainActor [weak self] in self?.log("RAW Conv: \(msg)") }
+            }
+
+            let link: any CameraLinking
+            let shared: SharedUSBPTPTransport
+            if let existing = reusableTransport {
+                shared = existing
+                if let existingLink = self.activeCameraLink {
+                    link = existingLink
+                } else {
+                    link = CameraLink(transport: existing, searchTimeout: .seconds(30), log: recipeLog)
+                }
+            } else if let usbLinkFactory = self.usbLinkFactory {
+                link = usbLinkFactory(recipeLog)
+                if let concrete = link as? CameraLink {
+                    let existingTransport = await concrete.fujiCamera.transport
+                    shared = SharedUSBPTPTransport(
+                        base: existingTransport,
+                        alreadyOpen: primary == .recipes,
+                        ownsBaseClose: false
+                    )
+                } else {
+                    let fallback = self.makeBaseUSBTransport()
+                    shared = SharedUSBPTPTransport(base: fallback)
+                }
+            } else {
+                let baseTransport = self.makeBaseUSBTransport()
+                shared = SharedUSBPTPTransport(base: baseTransport)
+                link = CameraLink(transport: shared, searchTimeout: .seconds(30), log: recipeLog)
+            }
+
+            self.sharedUSBTransport = shared
+
+            switch primary {
+            case .recipes:
+                do {
+                    try await self.attachRecipes(using: link)
+                    try Task.checkCancellation()
+                } catch is CancellationError {
+                    if reusableTransport == nil {
+                        await self.disconnectSharedUSB(clearMessages: true)
+                    }
+                    self.log("USB recipe connection cancelled")
+                    return
+                } catch {
+                    if Task.isCancelled {
+                        if reusableTransport == nil {
+                            await self.disconnectSharedUSB(clearMessages: true)
+                        }
+                        return
+                    }
+                    if reusableTransport == nil {
+                        await self.disconnectSharedUSB(clearMessages: false)
+                    } else {
+                        self.clearRecipeConnectionState()
+                    }
+                    self.slotError = Self.describeError(error)
+                    self.slotStatusMessage = nil
+                    if reusableTransport == nil {
+                        self.rawConvStatus = nil
+                    }
+                    self.log("USB recipe connect failed: \(Self.describeError(error))")
+                    return
+                }
+
+                // Reuse the already-open USB RAW CONV. session for RAW Lab without opening a second transport.
+                if self.rawConvCameraInfo == nil {
+                    do {
+                        try await self.attachRawConverter(using: shared, log: rawLog)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        self.rawConverter = nil
+                        self.rawConvCameraInfo = nil
+                        self.rawConvStatus = nil
+                        self.rawConvError = Self.describeError(error)
+                        self.log("Shared USB RAW Lab attach skipped: \(Self.describeError(error))")
+                    }
+                }
+
+            case .rawLab:
+                do {
+                    try await self.attachRawConverter(using: shared, log: rawLog)
+                    try Task.checkCancellation()
+                } catch is CancellationError {
+                    if reusableTransport == nil {
+                        await self.disconnectSharedUSB(clearMessages: true)
+                    }
+                    self.log("RAW converter connection cancelled")
+                    return
+                } catch {
+                    if Task.isCancelled {
+                        if reusableTransport == nil {
+                            await self.disconnectSharedUSB(clearMessages: true)
+                        }
+                        return
+                    }
+                    if reusableTransport == nil {
+                        await self.disconnectSharedUSB(clearMessages: false)
+                    } else {
+                        self.clearRawConverterState()
+                    }
+                    self.rawConvError = Self.describeError(error)
+                    self.rawConvStatus = nil
+                    if reusableTransport == nil {
+                        self.slotStatusMessage = nil
+                    }
+                    self.log("RAW converter connect failed: \(Self.describeError(error))")
+                    return
+                }
+
+                // Reuse the already-open USB RAW CONV. session for Recipes without opening a second transport.
+                if !self.isUSBConnected {
+                    do {
+                        try await self.attachRecipes(using: link)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        self.clearRecipeConnectionState()
+                        self.slotStatusMessage = nil
+                        self.slotError = Self.describeError(error)
+                        self.log("Shared USB Recipes attach skipped: \(Self.describeError(error))")
+                    }
+                }
+            }
+        }
+
+        usbConnectTask = task
+        rawConnectTask = task
+    }
+
+    private func makeBaseUSBTransport() -> any PTPTransport {
+        if let usbTransportFactory {
+            return usbTransportFactory()
+        }
+        let transport = ImageCaptureTransport()
+        transport.startBrowsing()
+        return transport
+    }
+
+    private func attachRecipes(using link: any CameraLinking) async throws {
+        activeCameraLink = link
+        observeUSBLinkState(link)
+        try await link.connect()
+        try Task.checkCancellation()
+        isUSBConnected = true
+        let backup = try await link.readSlots()
+        try Task.checkCancellation()
+        cameraSlots = backup.slots
+        let info = await link.deviceInfo
+        let rawModel = info?.model ?? backup.model
+        let rawFirmware = info?.deviceVersion ?? backup.firmware ?? ""
+        let rawSerial = info?.serialNumber ?? backup.serial
+        let trimmedModel = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedFirmware = rawFirmware.trimmingCharacters(in: .whitespacesAndNewlines)
+        usbCameraModel = trimmedModel.isEmpty ? nil : trimmedModel
+        usbCameraFirmware = trimmedFirmware.isEmpty ? nil : trimmedFirmware
+        let writeStatus = CameraCompatibility.usbWriteStatus(model: rawModel, firmware: rawFirmware)
+        usbWriteStatus = writeStatus
+        findBackup(serial: rawSerial, firmware: rawFirmware)
+        let name = usbCameraModel
+        if writeStatus == .verified {
+            if let name {
+                slotStatusMessage = String(localized: "Connected to \(name)")
+            } else {
+                slotStatusMessage = String(localized: "Camera connected")
+            }
+        } else if let name {
+            slotStatusMessage = String(localized: "Connected to \(name) (Read-only)")
+        } else {
+            slotStatusMessage = String(localized: "Camera connected (Read-only)")
+        }
+        log("USB recipe link ready (hardware)")
+    }
+
+    private func attachRawConverter(
+        using transport: any PTPTransport,
+        log rawLog: @escaping @Sendable (String) -> Void
+    ) async throws {
+        let converter = FujiRawConverter(transport: transport, log: rawLog)
+        rawConverter = converter
+        let info = try await converter.connect(timeout: .seconds(30))
+        try Task.checkCancellation()
+        rawConvCameraInfo = info
+        rawConvError = nil
+        rawConvStatus = String(localized: "Connected to \(info.model) (fw \(info.firmware))")
+        log("RAW converter connected: \(info.model) \(info.firmware)")
+    }
+
     func cancelUSBRecipeConnect() {
+        cancelSharedUSBConnect()
+    }
+
+    private func cancelSharedUSBConnect() {
         usbConnectTask?.cancel()
         usbConnectTask = nil
+        rawConnectTask?.cancel()
+        rawConnectTask = nil
         isConnectingUSB = false
+        isConnectingRawConv = false
         isWorkingOnSlots = false
+        isRawConvBusy = false
         slotStatusMessage = nil
         slotError = nil
-        Task { await disconnectUSBRecipes(clearMessages: true) }
+        rawConvStatus = nil
+        rawConvError = nil
+        Task { await disconnectSharedUSB(clearMessages: true) }
     }
 
     func disconnectUSBRecipes(clearMessages: Bool = true) async {
+        await disconnectSharedUSB(clearMessages: clearMessages)
+    }
+
+    private func clearRecipeConnectionState() {
         usbStateTask?.cancel()
         usbStateTask = nil
-        if let link = activeCameraLink {
-            await link.disconnect()
-        }
         activeCameraLink = nil
         cameraSlots = []
         lastSlotReports = []
@@ -460,9 +776,40 @@ final class CameraStudioService: ObservableObject {
         usbCameraFirmware = nil
         usbWriteStatus = nil
         usbLinkState = .searching
+    }
+
+    private func clearRawConverterState() {
+        rawConverter = nil
+        rawConvCameraInfo = nil
+        loadedRAFResult = nil
+        loadedRAFName = nil
+    }
+
+    private func disconnectSharedUSB(clearMessages: Bool = true) async {
+        let link = activeCameraLink
+        let converter = rawConverter
+        let shared = sharedUSBTransport
+        let wasDemo = isUsingDemoUSB
+
+        clearRecipeConnectionState()
+        clearRawConverterState()
+        sharedUSBTransport = nil
+
         if clearMessages {
             slotStatusMessage = nil
             slotError = nil
+            rawConvStatus = nil
+            rawConvError = nil
+        }
+
+        if let link {
+            await link.disconnect()
+        }
+        if let converter {
+            await converter.disconnect()
+        }
+        if !wasDemo, let shared {
+            await shared.closeSession()
         }
     }
 
@@ -487,7 +834,7 @@ final class CameraStudioService: ObservableObject {
     }
 
     func apply(_ request: SlotChange) {
-        guard !isWorkingOnSlots, isUSBConnected else { return }
+        guard !isWorkingOnSlots, !isRawConvBusy, isUSBConnected else { return }
         guard let link = activeCameraLink else {
             slotError = String(localized: "Connect a camera over USB-C first.")
             return
@@ -544,6 +891,7 @@ final class CameraStudioService: ObservableObject {
     }
 
     func applyLiveLook(_ recipe: Recipe) {
+        guard !isWorkingOnSlots, !isRawConvBusy else { return }
         guard let link = activeCameraLink else {
             slotError = String(localized: "Connect a camera over USB-C first.")
             return
@@ -572,6 +920,7 @@ final class CameraStudioService: ObservableObject {
     }
 
     func undoLiveLook() {
+        guard !isWorkingOnSlots, !isRawConvBusy else { return }
         guard let link = activeCameraLink, let snapshot = lastLiveSnapshot else { return }
         isWorkingOnSlots = true
         slotError = nil
@@ -596,67 +945,15 @@ final class CameraStudioService: ObservableObject {
     // MARK: - 3. USB-C In-Camera RAW Conversion (FujiRawConverter)
 
     func connectRawConverter() {
-        rawConnectTask?.cancel()
-        isRawConvBusy = true
-        isConnectingRawConv = true
-        rawConvError = nil
-        rawConvStatus = String(localized: "Waiting for camera in USB RAW CONV. mode…")
-
-        rawConnectTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.isConnectingRawConv = false
-                self.isRawConvBusy = false
-                self.rawConnectTask = nil
-            }
-            await self.disconnectRawConverter(clearMessages: false)
-            guard !Task.isCancelled else { return }
-            let transport = ImageCaptureTransport()
-            let converter = FujiRawConverter(transport: transport) { [weak self] msg in
-                Task { @MainActor [weak self] in self?.log("RAW Conv: \(msg)") }
-            }
-            self.rawConverter = converter
-            do {
-                let info = try await converter.connect(timeout: .seconds(30))
-                try Task.checkCancellation()
-                self.rawConvCameraInfo = info
-                self.rawConvStatus = String(localized: "Connected to \(info.model) (fw \(info.firmware))")
-                self.log("RAW converter connected: \(info.model) \(info.firmware)")
-            } catch is CancellationError {
-                await self.disconnectRawConverter(clearMessages: true)
-            } catch {
-                if Task.isCancelled {
-                    await self.disconnectRawConverter(clearMessages: true)
-                    return
-                }
-                self.rawConvError = Self.describeError(error)
-                self.rawConvStatus = nil
-            }
-        }
+        connectSharedUSB(primary: .rawLab)
     }
 
     func cancelRawConverterConnect() {
-        rawConnectTask?.cancel()
-        rawConnectTask = nil
-        isConnectingRawConv = false
-        isRawConvBusy = false
-        rawConvStatus = nil
-        rawConvError = nil
-        Task { await disconnectRawConverter(clearMessages: true) }
+        cancelSharedUSBConnect()
     }
 
     func disconnectRawConverter(clearMessages: Bool = true) async {
-        if let conv = rawConverter {
-            await conv.disconnect()
-        }
-        rawConverter = nil
-        rawConvCameraInfo = nil
-        loadedRAFResult = nil
-        loadedRAFName = nil
-        if clearMessages {
-            rawConvStatus = nil
-            rawConvError = nil
-        }
+        await disconnectSharedUSB(clearMessages: clearMessages)
     }
 
     /// Cancels in-flight USB and RAW converter sessions and awaits disconnect for clean teardown.
@@ -669,8 +966,7 @@ final class CameraStudioService: ObservableObject {
         isWorkingOnSlots = false
         isConnectingRawConv = false
         isRawConvBusy = false
-        await disconnectUSBRecipes(clearMessages: true)
-        await disconnectRawConverter(clearMessages: true)
+        await disconnectSharedUSB(clearMessages: true)
     }
 
     /// Synchronous app-termination helper that clears state immediately and dispatches session disconnects.
@@ -688,32 +984,25 @@ final class CameraStudioService: ObservableObject {
 
         let link = activeCameraLink
         let converter = rawConverter
-        activeCameraLink = nil
-        rawConverter = nil
-        cameraSlots = []
-        lastSlotReports = []
-        lastSlotReportEventID = nil
-        lastLiveSnapshot = nil
-        lastSlotBackupURL = nil
-        isUSBConnected = false
-        isUsingDemoUSB = false
-        usbCameraModel = nil
-        usbCameraFirmware = nil
-        usbWriteStatus = nil
-        usbLinkState = .searching
-        rawConvCameraInfo = nil
-        loadedRAFResult = nil
-        loadedRAFName = nil
+        let shared = sharedUSBTransport
+        let wasDemo = isUsingDemoUSB
+        clearRecipeConnectionState()
+        clearRawConverterState()
+        sharedUSBTransport = nil
 
-        if link != nil || converter != nil {
+        if link != nil || converter != nil || shared != nil {
             Task {
                 await link?.disconnect()
                 await converter?.disconnect()
+                if !wasDemo {
+                    await shared?.closeSession()
+                }
             }
         }
     }
 
     func loadRAFForConversion(url: URL, securityScoped: Bool = true) {
+        guard !isRawConvBusy, !isWorkingOnSlots else { return }
         guard let conv = rawConverter else {
             rawConvError = String(localized: "Connect your camera in USB RAW CONV. mode first.")
             return
@@ -748,6 +1037,7 @@ final class CameraStudioService: ObservableObject {
         fullResolution: Bool,
         saveToPhotos: Bool
     ) {
+        guard !isRawConvBusy, !isWorkingOnSlots else { return }
         guard let conv = rawConverter, loadedRAFResult != nil else {
             rawConvError = String(localized: "Load a .RAF file first.")
             return
