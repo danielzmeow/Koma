@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct RecipeActionMenu: View {
     @ObservedObject var studio: CameraStudioService
     let recipe: Recipe
+    var compact: Bool = false
     let onEdit: () -> Void
     let onDelete: () -> Void
 
@@ -88,13 +89,14 @@ struct RecipeActionMenu: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 34, height: 34)
-                .komaGlassCircle(interactive: true)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
+                .font(.system(size: compact ? 13 : 14, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.top, compact ? 13 : 16)
+                .padding(.trailing, compact ? 11 : 14)
+                .frame(width: compact ? 38 : 44, height: compact ? 38 : 44, alignment: .topTrailing)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .accessibilityLabel(String(localized: "Recipe Actions"))
         .photosPicker(isPresented: $showingPhotoPicker, selection: $picking, matching: .images)

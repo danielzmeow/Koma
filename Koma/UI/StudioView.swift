@@ -672,9 +672,9 @@ struct RecipesWorkspaceView: View {
                             let columns = isRegular
                                 ? [GridItem(.adaptive(minimum: 250, maximum: 330), spacing: 14)]
                                 : (compactGrid
-                                    ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+                                    ? [GridItem(.flexible(), spacing: 11), GridItem(.flexible(), spacing: 11)]
                                     : [GridItem(.flexible())])
-                            LazyVGrid(columns: columns, spacing: isRegular ? 14 : 12) {
+                            LazyVGrid(columns: columns, spacing: isRegular ? 14 : 11) {
                                 ForEach(visibleRecipes, id: \.self) { recipe in
                                     filmRecipeCard(recipe, isCompact: isRegular ? false : compactGrid)
                                         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -1107,108 +1107,89 @@ struct RecipesWorkspaceView: View {
         let note = studio.notes[recipe] ?? RecipeNote()
         let wbShort = "R\(recipe.wbShiftR >= 0 ? "+\(recipe.wbShiftR)" : "\(recipe.wbShiftR)") B\(recipe.wbShiftB >= 0 ? "+\(recipe.wbShiftB)" : "\(recipe.wbShiftB)")"
         let toneShort = "H\(Self.signedHalf(recipe.highlight)) S\(Self.signedHalf(recipe.shadow))"
+        let canPushToCamera = studio.isUSBConnected && !studio.isWorkingOnSlots
 
         return VStack(alignment: .leading, spacing: 0) {
             if let data = note.cover, let image = UIImage(data: data) {
-                Color.clear.frame(height: isCompact ? 76 : 112).overlay {
+                Color.clear.frame(height: isCompact ? 68 : 112).overlay {
                     Image(uiImage: image).resizable().scaledToFill()
                 }
                 .clipped()
             }
 
-            VStack(alignment: .leading, spacing: isCompact ? 8 : 12) {
-                // Row 1: Title + favorite heart + ⋯ menu (center-aligned on one row)
-                HStack(alignment: .center, spacing: 6) {
-                    Text(recipe.name)
-                        .font(.system(size: isCompact ? 15.5 : 17.5, weight: .bold, design: .serif))
-                        .foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 0) {
+                // Row 1: Title-first 2-line serif header (top-right ⋯ lives in overlay so it never inflates spacing)
+                Text(recipe.name)
+                    .font(.system(size: isCompact ? 15 : 17.5, weight: .bold, design: .serif))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .lineSpacing(1.5)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: isCompact ? 37 : nil, alignment: .topLeading)
+                    .padding(.trailing, isCompact ? 24 : 30)
+
+                // Row 2: Tightly bonded film simulation + DR + favorite (5pt below title)
+                HStack(spacing: 5) {
+                    Text(recipe.filmSim.rawValue)
+                        .font(.system(size: isCompact ? 11 : 12.5, weight: .semibold))
+                        .foregroundStyle(swatch.color)
                         .lineLimit(1)
-                        .padding(.leading, isCompact ? 3 : 4)
+
+                    Text(recipe.dynamicRange.rawValue)
+                        .font(.system(size: isCompact ? 9.5 : 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(isCompact ? .tertiary : .secondary)
+                        .lineLimit(1)
+
+                    if !isCompact, !note.category.isEmpty {
+                        KomaTagPill(text: note.category, color: .indigo, icon: "tag.fill")
+                    }
+
+                    Spacer(minLength: 2)
 
                     if note.favorite {
                         Image(systemName: "heart.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: isCompact ? 10 : 11, weight: .semibold))
                             .foregroundStyle(.pink)
                     }
+                }
+                .padding(.top, isCompact ? 5 : 6)
 
-                    Spacer(minLength: 4)
-
-                    RecipeActionMenu(
-                        studio: studio,
-                        recipe: recipe,
-                        onEdit: { editingRecipe = EditingRecipeItem(recipe: recipe) },
-                        onDelete: {
-                            withAnimation(.smooth(duration: 0.28)) {
-                                studio.deleteRecipe(recipe)
-                            }
-                        }
-                    )
+                if isCompact, !note.category.isEmpty {
+                    Text(note.category)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.indigo)
+                        .lineLimit(1)
+                        .padding(.top, 3)
                 }
 
-                // Row 2: Tags
-                if isCompact {
-                    VStack(alignment: .leading, spacing: 6) {
-                        KomaTagPill(text: recipe.filmSim.rawValue, color: swatch.color)
-                        HStack(spacing: 6) {
-                            KomaTagPill(text: recipe.dynamicRange.rawValue, color: .secondary, monospaced: true)
-                            if !note.category.isEmpty {
-                                KomaTagPill(text: note.category, color: .indigo)
-                            }
-                        }
-                    }
-                } else {
-                    HStack(spacing: 6) {
-                        KomaTagPill(text: recipe.filmSim.rawValue, color: swatch.color)
-                        KomaTagPill(text: recipe.dynamicRange.rawValue, color: .secondary, monospaced: true)
-                        if !note.category.isEmpty {
-                            KomaTagPill(text: note.category, color: .indigo, icon: "tag.fill")
-                        }
-                    }
-
-                    if !recipe.why.isEmpty {
-                        Text(recipe.why)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .padding(.horizontal, 4)
-                    }
+                if !isCompact, !recipe.why.isEmpty {
+                    Text(recipe.why)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .padding(.top, 6)
                 }
+
+                Spacer(minLength: isCompact ? 8 : 10)
 
                 // Row 3: Specs
                 if isCompact {
-                    HStack(spacing: 0) {
-                        VStack(spacing: 2) {
-                            Text("WB")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.tertiary)
+                    VStack(spacing: 0) {
+                        Divider()
+                            .overlay(Color.komaHairline)
+                        HStack(spacing: 4) {
                             Text(wbShort)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 4)
-
-                        Rectangle()
-                            .fill(Color.komaHairline)
-                            .frame(width: 1, height: 22)
-
-                        VStack(spacing: 2) {
-                            Text("TONE")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.tertiary)
+                            Spacer(minLength: 4)
                             Text(toneShort)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 4)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.top, 7)
                     }
-                    .padding(.vertical, 5)
-                    .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 } else {
                     KomaTelemetryWell(cells: [
                         .init(label: "WB SHIFT", value: wbShort),
@@ -1218,7 +1199,7 @@ struct RecipesWorkspaceView: View {
                 }
 
                 // Row 4: Action controls
-                HStack(spacing: 8) {
+                HStack(spacing: isCompact ? 5 : 8) {
                     Menu {
                         ForEach(1...7, id: \.self) { slot in
                             Button("Load into C\(slot)") {
@@ -1233,15 +1214,17 @@ struct RecipesWorkspaceView: View {
                                 Label("Load C1–C7", systemImage: "square.and.arrow.down.on.square")
                             }
                         }
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: isCompact ? 11.5 : 13, weight: .semibold))
                         .frame(maxWidth: .infinity)
-                        .frame(height: isCompact ? 34 : 44)
-                        .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .foregroundStyle(Color.komaPrimaryButtonFg)
-                        .opacity(!studio.isUSBConnected || studio.isWorkingOnSlots ? 0.38 : 1)
+                        .frame(height: isCompact ? 32 : 40)
+                        .background(
+                            canPushToCamera ? Color.komaPrimaryButtonBg : Color.komaSubtleFill,
+                            in: RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous)
+                        )
+                        .foregroundStyle(canPushToCamera ? Color.komaPrimaryButtonFg : Color.secondary.opacity(0.65))
                     }
                     .hoverEffect(.highlight)
-                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+                    .disabled(!canPushToCamera)
 
                     Button {
                         studio.applyLiveLook(recipe)
@@ -1249,27 +1232,51 @@ struct RecipesWorkspaceView: View {
                         Group {
                             if isCompact {
                                 Image(systemName: "dial.medium")
-                                    .frame(width: 36, height: 34)
+                                    .frame(width: 34, height: 32)
                             } else {
                                 Label("Try Live", systemImage: "dial.medium")
                                     .frame(maxWidth: .infinity)
-                                    .frame(height: 44)
+                                    .frame(height: 40)
                             }
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .opacity(!studio.isUSBConnected || studio.isWorkingOnSlots ? 0.40 : 1)
+                        .font(.system(size: isCompact ? 12 : 13, weight: .semibold))
+                        .foregroundStyle(canPushToCamera ? Color.primary : Color.secondary.opacity(0.65))
+                        .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: isCompact ? 8 : 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+                    .disabled(!canPushToCamera)
                     .accessibilityLabel(String(localized: "Try Live"))
                 }
+                .padding(.top, isCompact ? 8 : 10)
             }
-            .padding(isCompact ? 11 : 14)
+            .padding(.top, isCompact ? 11 : 14)
+            .padding(.bottom, isCompact ? 10 : 14)
+            .padding(.leading, isCompact ? 17 : 21)
+            .padding(.trailing, isCompact ? 11 : 14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .overlay(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(swatch.color)
+                    .frame(width: isCompact ? 3.5 : 4)
+                    .padding(.vertical, isCompact ? 11 : 14)
+                    .padding(.leading, isCompact ? 7 : 9)
+            }
+            .overlay(alignment: .topTrailing) {
+                RecipeActionMenu(
+                    studio: studio,
+                    recipe: recipe,
+                    compact: isCompact,
+                    onEdit: { editingRecipe = EditingRecipeItem(recipe: recipe) },
+                    onDelete: {
+                        withAnimation(.smooth(duration: 0.28)) {
+                            studio.deleteRecipe(recipe)
+                        }
+                    }
+                )
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: isCompact ? 18 : 20, style: .continuous))
         .komaCard(cornerRadius: isCompact ? 18 : 20, padding: 0)
     }
