@@ -48,6 +48,7 @@ final class MacAppCommandsState {
     var pendingImportFolder = false
     var pendingImportPhotos = false
     var pendingNewRecipe = false
+    var pendingRawLabURL: URL? = nil
 
     @ObservationIgnored
     let exportSelectedSignal = PassthroughSubject<Void, Never>()
@@ -64,6 +65,7 @@ struct KomaMacApp: App {
         Window("Koma", id: "main") {
             MacRootView(transfer: transfer, studio: studio, commands: commands)
                 .frame(minWidth: 960, minHeight: 620)
+                .containerBackground(Color.komaMacCanvas, for: .window)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     transfer.cancelActiveOperation()
                     transfer.disconnectCamera()
@@ -154,10 +156,15 @@ struct KomaMacApp: App {
 
         Settings {
             MacSettingsView(transfer: transfer)
+                .containerBackground(Color.komaMacCanvas, for: .window)
         }
     }
 }
 
 final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MacAppIcon.applySaved()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

@@ -258,6 +258,7 @@ nonisolated enum CoverImageProcessor {
 struct PhotoInspectorContent: View {
     let frame: LocalFrame
     var onQuickLook: (() -> Void)? = nil
+    var onOpenInRawLab: (() -> Void)? = nil
     var onRevealInFinder: (() -> Void)? = nil
     var onSaveToPhotos: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
@@ -270,6 +271,7 @@ struct PhotoInspectorContent: View {
     init(
         frame: LocalFrame,
         onQuickLook: (() -> Void)? = nil,
+        onOpenInRawLab: (() -> Void)? = nil,
         onRevealInFinder: (() -> Void)? = nil,
         onSaveToPhotos: (() -> Void)? = nil,
         onDelete: (() -> Void)? = nil,
@@ -277,6 +279,7 @@ struct PhotoInspectorContent: View {
     ) {
         self.frame = frame
         self.onQuickLook = onQuickLook
+        self.onOpenInRawLab = onOpenInRawLab
         self.onRevealInFinder = onRevealInFinder
         self.onSaveToPhotos = onSaveToPhotos
         self.onDelete = onDelete
@@ -325,6 +328,7 @@ struct PhotoInspectorContent: View {
             }
             .padding(16)
         }
+        .scrollContentBackground(.hidden)
         .task(id: photo.id) {
             await loadPreview()
         }
@@ -506,6 +510,18 @@ struct PhotoInspectorContent: View {
 
     private var actionsSection: some View {
         VStack(spacing: 8) {
+            if let onOpenInRawLab {
+                Button(action: onOpenInRawLab) {
+                    Label("Open in RAW Lab", systemImage: "camera.aperture")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.komaPrimaryButtonFg)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
             Button {
                 copyRecipeSummary()
             } label: {
