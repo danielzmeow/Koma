@@ -315,6 +315,8 @@ struct SettingsView: View {
                         Text(model.studio.recipeSyncStatus.shortStatusText)
                             .font(.caption)
                             .foregroundStyle(model.studio.recipeSyncStatus.isWarning ? Color.komaWaiting : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
             }

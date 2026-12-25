@@ -233,6 +233,8 @@ struct MacRecipesView: View {
                         Text(studio.recipeSyncStatus.shortStatusText)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(studio.recipeSyncStatus.isWarning ? Color.komaWaiting : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
                 .disabled(studio.recipeSyncStatus.isSyncing)

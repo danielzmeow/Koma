@@ -307,4 +307,199 @@ struct RecipeSyncTests {
         #expect(store.entry(id: id)?.systemFields == nil)
         #expect(requeued.contains(id))
     }
+
+    @Test func offlineDeleteHonorsTimestampsAndCancelsStaleCloudDeletes() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecipeSyncStore(directory: dir, starterRecipes: CameraStudioService.starterRecipes)
+        let r1 = Recipe(name: "Offline Delete Wins", filmSim: .classicChrome)
+        let r2 = Recipe(name: "Newer Remote Wins", filmSim: .classicNeg)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_700_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_200)
+        let t3 = Date(timeIntervalSince1970: 1_700_000_300)
+
+        _ = store.add(r1, now: t0)
+        _ = store.add(r2, now: t0)
+        let id1 = try #require(store.entries.first(where: { $0.recipe == r1 })?.id)
+        let id2 = try #require(store.entries.first(where: { $0.recipe == r2 })?.id)
+
+        // Delete both offline at t2.
+        _ = store.delete(r1, now: t2)
+        _ = store.delete(r2, now: t2)
+        #expect(store.pendingDeleteIDs.contains(id1))
+        #expect(store.pendingDeleteIDs.contains(id2))
+
+        // Remote has an older edit for r1 (t1 < t2) and a newer edit for r2 (t3 > t2).
+        var r1Older = r1
+        r1Older.highlight = -1.0
+        var r2Newer = r2
+        r2Newer.shadow = 1.5
+
+        let pushBack = store.applyRemoteChanges(
+            fetched: [
+                SyncedRecipeEntry(
+                    id: id1,
+                    recipe: r1Older,
+                    note: RecipeNote(),
+                    sortOrder: 0,
+                    createdAt: t0,
+                    recipeModifiedAt: t1,
+                    noteModifiedAt: RecipeSyncStore.epochZero,
+                    isUntouchedStarter: false,
+                    systemFields: Data("tag1".utf8)
+                ),
+                SyncedRecipeEntry(
+                    id: id2,
+                    recipe: r2Newer,
+                    note: RecipeNote(),
+                    sortOrder: 0,
+                    createdAt: t0,
+                    recipeModifiedAt: t3,
+                    noteModifiedAt: RecipeSyncStore.epochZero,
+                    isUntouchedStarter: false,
+                    systemFields: Data("tag2".utf8)
+                ),
+            ],
+            deletedIDs: []
+        )
+
+        // r1 stays deleted locally and remains queued for CloudKit deletion.
+        #expect(store.entry(id: id1) == nil)
+        #expect(store.pendingDeleteIDs.contains(id1))
+        #expect(!pushBack.cancelledDeleteIDs.contains(id1))
+
+        // r2 is restored from newer remote edit and its queued CloudKit deletion is cancelled.
+        #expect(store.entry(id: id2)?.recipe.shadow == 1.5)
+        #expect(!store.pendingDeleteIDs.contains(id2))
+        #expect(pushBack.cancelledDeleteIDs == [id2])
+
+        // Verify pendingDeleteDates survives reload from disk.
+        let reloaded = RecipeSyncStore(directory: dir, starterRecipes: CameraStudioService.starterRecipes)
+        #expect(reloaded.pendingDeleteIDs.contains(id1))
+        #expect(!reloaded.pendingDeleteIDs.contains(id2))
+    }
+
+    @Test func signOutThenSignInRequeuesLocalEntriesWithoutQueueingUntouchedStarters() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Fresh store: untouched starters should not be queued by requeueUnsyncedLocalEntries.
+        let fresh = RecipeSyncStore(directory: dir, starterRecipes: CameraStudioService.starterRecipes)
+        #expect(fresh.requeueUnsyncedLocalEntries().isEmpty)
+
+        // Add a user recipe, sync it, then simulate signOut (clears cloud metadata + pendingUploadIDs).
+        let custom = Recipe(name: "SignOut Safe", filmSim: .nostalgicNeg)
+        _ = fresh.add(custom)
+        let customID = try #require(fresh.entries.first(where: { $0.recipe == custom })?.id)
+        fresh.didSaveToCloud(id: customID, systemFields: Data("tag".utf8))
+        _ = fresh.clearAllCloudMetadata(requeueLocalEntries: false)
+        #expect(fresh.hasSyncedWithCloud == false)
+        #expect(fresh.pendingUploadIDs.isEmpty)
+
+        // Subsequent signIn requeues all local non-starter entries.
+        let requeued = fresh.requeueUnsyncedLocalEntries()
+        #expect(requeued.contains(customID))
+        #expect(fresh.pendingUploadIDs.contains(customID))
+    }
+
+    @Test func inFlightUploadCompletionPreservesNewerLocalEditDirtyFlag() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecipeSyncStore(directory: dir, starterRecipes: CameraStudioService.starterRecipes)
+        let base = Recipe(name: "Mid-Upload Edit", filmSim: .provia, color: 0)
+        let t1 = Date(timeIntervalSince1970: 1_700_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_200)
+
+        _ = store.add(base, now: t1)
+        let id = try #require(store.entries.first(where: { $0.recipe == base })?.id)
+        #expect(store.entry(id: id)?.noteModifiedAt == RecipeSyncStore.epochZero)
+
+        // User edits recipe again at t2 while t1 upload is still in flight.
+        var edited = base
+        edited.color = 2
+        _ = store.update(base, with: edited, now: t2)
+
+        // t1 upload finishes: systemFields should advance, but pendingUploadIDs must stay dirty for t2.
+        store.didSaveToCloud([
+            SavedCloudRecord(
+                id: id,
+                systemFields: Data("tag-v1".utf8),
+                recipeModifiedAt: t1,
+                noteModifiedAt: RecipeSyncStore.epochZero,
+                uploadedCoverHash: ""
+            )
+        ])
+        #expect(store.entry(id: id)?.systemFields == Data("tag-v1".utf8))
+        #expect(store.pendingUploadIDs.contains(id))
+
+        // Once t2 upload finishes, pendingUploadIDs clears.
+        store.didSaveToCloud([
+            SavedCloudRecord(
+                id: id,
+                systemFields: Data("tag-v2".utf8),
+                recipeModifiedAt: t2,
+                noteModifiedAt: RecipeSyncStore.epochZero,
+                uploadedCoverHash: ""
+            )
+        ])
+        #expect(store.entry(id: id)?.systemFields == Data("tag-v2".utf8))
+        #expect(!store.pendingUploadIDs.contains(id))
+    }
+
+    @Test func unchangedCoverSkipsAssetReuploadAndStagesImmutableSnapshot() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecipeSyncStore(directory: dir, starterRecipes: CameraStudioService.starterRecipes)
+        let recipe = Recipe(name: "Cover Test", filmSim: .velvia)
+        let coverV1 = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22])
+        let coverV2 = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x33, 0x44])
+        let t1 = Date(timeIntervalSince1970: 1_700_000_100)
+
+        _ = store.add(recipe, now: t1)
+        _ = store.saveNote(RecipeNote(favorite: true, category: "Street", cover: coverV1), for: recipe, now: t1)
+        let id = try #require(store.entries.first(where: { $0.recipe == recipe })?.id)
+
+        // Stage cover v1 and build initial record.
+        let stagedV1 = try #require(store.stageCoverFileForUpload(for: id))
+        #expect(FileManager.default.fileExists(atPath: stagedV1.path))
+
+        // Replacing or removing the live cover does not break the staged upload file.
+        _ = store.saveNote(RecipeNote(favorite: true, category: "Street", cover: nil), for: recipe, now: t1)
+        #expect(FileManager.default.fileExists(atPath: stagedV1.path))
+        #expect((try Data(contentsOf: stagedV1)) == coverV1)
+
+        // Restore v1, create a server record, and simulate saved systemFields + uploadedCoverHash.
+        _ = store.saveNote(RecipeNote(favorite: true, category: "Street", cover: coverV1), for: recipe, now: t1)
+        let initialEntry = try #require(store.entry(id: id))
+        let uploadedRecord = RecipeCloudRecordCodec.makeRecord(from: initialEntry, coverFileURL: stagedV1)
+        let savedMeta = try #require(RecipeCloudRecordCodec.savedRecordMetadata(from: uploadedRecord))
+        store.didSaveToCloud([savedMeta])
+
+        // Staged file was cleaned up after cloud save.
+        #expect(!FileManager.default.fileExists(atPath: stagedV1.path))
+
+        // Next record with unchanged cover skips attaching a new CKAsset.
+        let syncedEntry = try #require(store.entry(id: id))
+        var stagedCalled = false
+        let unchangedRecord = RecipeCloudRecordCodec.makeRecord(from: syncedEntry) {
+            stagedCalled = true
+            return store.stageCoverFileForUpload(for: id)
+        }
+        #expect(stagedCalled == false)
+        #expect(unchangedRecord["coverAsset"] == nil)
+
+        // Changing the cover triggers re-attaching CKAsset.
+        _ = store.saveNote(RecipeNote(favorite: true, category: "Street", cover: coverV2), for: recipe, now: t1.addingTimeInterval(10))
+        let changedEntry = try #require(store.entry(id: id))
+        let changedRecord = RecipeCloudRecordCodec.makeRecord(from: changedEntry) {
+            stagedCalled = true
+            return store.stageCoverFileForUpload(for: id)
+        }
+        #expect(stagedCalled == true)
+        #expect(changedRecord["coverAsset"] is CKAsset)
+    }
 }

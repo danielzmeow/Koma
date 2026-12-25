@@ -88,6 +88,8 @@ nonisolated struct SyncedRecipeEntry: Identifiable, Equatable, Sendable {
     var isUntouchedStarter: Bool
     /// Archived CKRecord system fields (`CKRecord.encodeSystemFields(with:)`).
     var systemFields: Data?
+    /// SHA-256 hex of the cover image last known to match CloudKit (used to avoid re-uploading unchanged CKAssets).
+    var uploadedCoverHash: String? = nil
 
     var latestModifiedAt: Date {
         max(recipeModifiedAt, noteModifiedAt)
@@ -97,10 +99,20 @@ nonisolated struct SyncedRecipeEntry: Identifiable, Equatable, Sendable {
 nonisolated struct RecipeSyncMutation: Equatable, Sendable {
     var savedIDs: [UUID] = []
     var deletedIDs: [UUID] = []
+    /// Record IDs whose pending `.deleteRecord` in CKSyncEngine must be cancelled because a newer remote edit won.
+    var cancelledDeleteIDs: [UUID] = []
 
     var isEmpty: Bool {
-        savedIDs.isEmpty && deletedIDs.isEmpty
+        savedIDs.isEmpty && deletedIDs.isEmpty && cancelledDeleteIDs.isEmpty
     }
+}
+
+nonisolated struct SavedCloudRecord: Sendable {
+    let id: UUID
+    let systemFields: Data
+    let recipeModifiedAt: Date?
+    let noteModifiedAt: Date?
+    let uploadedCoverHash: String?
 }
 
 /// Persisted JSON envelope for `.recipe-sync-store.json`.
@@ -120,23 +132,31 @@ private nonisolated struct PersistedSyncStore: Codable {
         var noteModifiedAt: Date
         var isUntouchedStarter: Bool
         var systemFields: Data?
+        var uploadedCoverHash: String?
     }
 
     var version: Int = currentVersion
     var hasSyncedWithCloud: Bool = false
     var pendingUploadIDs: [UUID] = []
     var pendingDeleteIDs: [UUID] = []
+    var pendingDeleteDates: [String: Date]?
     var entries: [PersistedEntry] = []
 }
 
 @MainActor
 final class RecipeSyncStore {
+    nonisolated static let epochZero = Date(timeIntervalSince1970: 0)
+
     let directory: URL
     private let starterRecipes: [Recipe]
     private(set) var entries: [SyncedRecipeEntry] = []
     private(set) var hasSyncedWithCloud = false
     private(set) var pendingUploadIDs: Set<UUID> = []
-    private(set) var pendingDeleteIDs: Set<UUID> = []
+    private(set) var pendingDeleteDates: [UUID: Date] = [:]
+
+    var pendingDeleteIDs: Set<UUID> {
+        Set(pendingDeleteDates.keys)
+    }
 
     var syncStoreURL: URL {
         directory.appendingPathComponent(".recipe-sync-store.json")
@@ -148,6 +168,10 @@ final class RecipeSyncStore {
 
     var coversDirectoryURL: URL {
         directory.appendingPathComponent(".recipe-covers", isDirectory: true)
+    }
+
+    var stagedCoversDirectoryURL: URL {
+        coversDirectoryURL.appendingPathComponent(".upload-staging", isDirectory: true)
     }
 
     var legacyRecipesURL: URL {
@@ -203,8 +227,52 @@ final class RecipeSyncStore {
         return url
     }
 
+    /// Creates an immutable content-addressed snapshot of the cover file for CloudKit upload so
+    /// subsequent cover edits or deletions cannot invalidate an in-flight `CKAsset`.
+    func stageCoverFileForUpload(for id: UUID) -> URL? {
+        guard let entry = entry(id: id), let data = entry.note.cover, !data.isEmpty else {
+            return nil
+        }
+        let hash = Self.sha256Hex(data)
+        let stagedURL = stagedCoversDirectoryURL.appendingPathComponent("\(id.uuidString)-\(hash.prefix(16)).jpg")
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: stagedURL.path) {
+            try? fm.createDirectory(at: stagedCoversDirectoryURL, withIntermediateDirectories: true)
+            try? data.write(to: stagedURL, options: .atomic)
+        }
+        return stagedURL
+    }
+
+    /// Removes staged upload snapshots for a given record ID once its upload finishes or is cancelled.
+    func cleanupStagedCovers(for id: UUID) {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: stagedCoversDirectoryURL,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        let prefix = "\(id.uuidString)-"
+        for file in files where file.lastPathComponent.hasPrefix(prefix) {
+            try? fm.removeItem(at: file)
+        }
+    }
+
     func allSyncableIDs() -> [UUID] {
         entries.filter { !$0.isUntouchedStarter }.map(\.id)
+    }
+
+    /// Requeues any non-starter local entries that do not yet have CloudKit system fields
+    /// (for example, after signing out of iCloud and later signing back in).
+    @discardableResult
+    func requeueUnsyncedLocalEntries() -> [UUID] {
+        var queued: [UUID] = []
+        for entry in entries where !entry.isUntouchedStarter && entry.systemFields == nil {
+            pendingUploadIDs.insert(entry.id)
+            queued.append(entry.id)
+        }
+        if !queued.isEmpty {
+            persist(updateLegacyMirrors: false)
+        }
+        return queued
     }
 
     // MARK: - Local Mutations
@@ -220,7 +288,7 @@ final class RecipeSyncStore {
             sortOrder: nextOrder,
             createdAt: now,
             recipeModifiedAt: now,
-            noteModifiedAt: .distantPast,
+            noteModifiedAt: Self.epochZero,
             isUntouchedStarter: false,
             systemFields: nil
         )
@@ -247,14 +315,14 @@ final class RecipeSyncStore {
     }
 
     @discardableResult
-    func delete(_ recipe: Recipe) -> RecipeSyncMutation {
+    func delete(_ recipe: Recipe, now: Date = .now) -> RecipeSyncMutation {
         let matchingIndices = entries.indices.filter { entries[$0].recipe == recipe }
         guard !matchingIndices.isEmpty else { return RecipeSyncMutation() }
-        return delete(at: IndexSet(matchingIndices))
+        return delete(at: IndexSet(matchingIndices), now: now)
     }
 
     @discardableResult
-    func delete(at offsets: IndexSet) -> RecipeSyncMutation {
+    func delete(at offsets: IndexSet, now: Date = .now) -> RecipeSyncMutation {
         guard !offsets.isEmpty else { return RecipeSyncMutation() }
         var mutation = RecipeSyncMutation()
         var removedIDs: [UUID] = []
@@ -272,7 +340,7 @@ final class RecipeSyncStore {
 
         for id in removedIDs {
             pendingUploadIDs.remove(id)
-            pendingDeleteIDs.insert(id)
+            pendingDeleteDates[id] = now
             mutation.deletedIDs.append(id)
         }
 
@@ -321,7 +389,7 @@ final class RecipeSyncStore {
             sortOrder: order,
             createdAt: now,
             recipeModifiedAt: now,
-            noteModifiedAt: .distantPast,
+            noteModifiedAt: Self.epochZero,
             isUntouchedStarter: false,
             systemFields: nil
         )
@@ -338,11 +406,15 @@ final class RecipeSyncStore {
             return RecipeSyncMutation()
         }
         var mutation = promoteUntouchedStartersIfNeeded()
-        entries[idx].note = note
+        var normalized = note
+        if let cover = normalized.cover, cover.isEmpty {
+            normalized.cover = nil
+        }
+        entries[idx].note = normalized
         entries[idx].noteModifiedAt = now
         entries[idx].isUntouchedStarter = false
         let id = entries[idx].id
-        writeOrRemoveCoverFile(note.cover, for: id)
+        writeOrRemoveCoverFile(normalized.cover, for: id)
         markPendingSave(id, into: &mutation)
         persist()
         return mutation
@@ -362,7 +434,7 @@ final class RecipeSyncStore {
                 sortOrder: baseOrder + Double(offset),
                 createdAt: now,
                 recipeModifiedAt: now,
-                noteModifiedAt: .distantPast,
+                noteModifiedAt: Self.epochZero,
                 isUntouchedStarter: false,
                 systemFields: nil
             )
@@ -405,7 +477,21 @@ final class RecipeSyncStore {
         }
 
         for remote in fetched {
-            pendingDeleteIDs.remove(remote.id)
+            if let deletedAt = pendingDeleteDates[remote.id] {
+                if deletedAt >= remote.latestModifiedAt {
+                    // Local deletion is newer than or equal to the incoming server revision:
+                    // keep the local deletion pending so sendChanges() deletes it on CloudKit.
+                    continue
+                } else {
+                    // Remote modification is strictly newer than the offline deletion:
+                    // restore the remote entry and cancel the queued CloudKit deletion.
+                    pendingDeleteDates.removeValue(forKey: remote.id)
+                    if !pushBack.cancelledDeleteIDs.contains(remote.id) {
+                        pushBack.cancelledDeleteIDs.append(remote.id)
+                    }
+                }
+            }
+
             if let idx = entries.firstIndex(where: { $0.id == remote.id }) {
                 let (merged, needsUpload) = Self.merge(local: entries[idx], remote: remote)
                 entries[idx] = merged
@@ -418,6 +504,12 @@ final class RecipeSyncStore {
             } else {
                 var inserted = remote
                 inserted.isUntouchedStarter = false
+                if let cover = inserted.note.cover, cover.isEmpty {
+                    inserted.note.cover = nil
+                }
+                if inserted.uploadedCoverHash == nil {
+                    inserted.uploadedCoverHash = Self.sha256Hex(inserted.note.cover)
+                }
                 entries.append(inserted)
                 writeOrRemoveCoverFile(inserted.note.cover, for: inserted.id)
                 pendingUploadIDs.remove(inserted.id)
@@ -427,8 +519,9 @@ final class RecipeSyncStore {
         for deletedID in deletedIDs {
             entries.removeAll { $0.id == deletedID }
             removeCoverFile(for: deletedID)
+            cleanupStagedCovers(for: deletedID)
             pendingUploadIDs.remove(deletedID)
-            pendingDeleteIDs.remove(deletedID)
+            pendingDeleteDates.removeValue(forKey: deletedID)
         }
 
         sortEntries()
@@ -444,6 +537,9 @@ final class RecipeSyncStore {
         guard let idx = entries.firstIndex(where: { $0.id == id }) else {
             var inserted = serverEntry
             inserted.isUntouchedStarter = false
+            if inserted.uploadedCoverHash == nil {
+                inserted.uploadedCoverHash = Self.sha256Hex(inserted.note.cover)
+            }
             entries.append(inserted)
             writeOrRemoveCoverFile(inserted.note.cover, for: inserted.id)
             sortEntries()
@@ -465,26 +561,77 @@ final class RecipeSyncStore {
     }
 
     func didSaveToCloud(id: UUID, systemFields: Data) {
-        if let idx = entries.firstIndex(where: { $0.id == id }) {
-            entries[idx].systemFields = systemFields
-            entries[idx].isUntouchedStarter = false
+        didSaveToCloud([
+            SavedCloudRecord(
+                id: id,
+                systemFields: systemFields,
+                recipeModifiedAt: nil,
+                noteModifiedAt: nil,
+                uploadedCoverHash: nil
+            )
+        ])
+    }
+
+    /// Batch-applies completed CloudKit record saves with a single metadata-only disk write.
+    /// Keeps `pendingUploadIDs` dirty if the entry was modified again locally while the upload was in flight.
+    func didSaveToCloud(_ savedRecords: [SavedCloudRecord]) {
+        guard !savedRecords.isEmpty else { return }
+        let tolerance: TimeInterval = 0.002
+
+        for item in savedRecords {
+            cleanupStagedCovers(for: item.id)
+            if let idx = entries.firstIndex(where: { $0.id == item.id }) {
+                entries[idx].systemFields = item.systemFields
+                entries[idx].isUntouchedStarter = false
+                if let hash = item.uploadedCoverHash {
+                    entries[idx].uploadedCoverHash = hash
+                }
+
+                let localNewerRecipe = item.recipeModifiedAt.map {
+                    entries[idx].recipeModifiedAt.timeIntervalSince($0) > tolerance
+                } ?? false
+                let localNewerNote = item.noteModifiedAt.map {
+                    entries[idx].noteModifiedAt.timeIntervalSince($0) > tolerance
+                } ?? false
+
+                if !localNewerRecipe && !localNewerNote {
+                    pendingUploadIDs.remove(item.id)
+                }
+            } else {
+                pendingUploadIDs.remove(item.id)
+            }
         }
-        pendingUploadIDs.remove(id)
         hasSyncedWithCloud = true
-        persist()
+        persist(updateLegacyMirrors: false)
     }
 
     func didDeleteFromCloud(id: UUID) {
-        pendingDeleteIDs.remove(id)
+        didDeleteFromCloud(ids: [id])
+    }
+
+    /// Batch-applies completed CloudKit record deletions with a single metadata-only disk write.
+    func didDeleteFromCloud(ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            pendingDeleteDates.removeValue(forKey: id)
+            cleanupStagedCovers(for: id)
+        }
         hasSyncedWithCloud = true
-        persist()
+        persist(updateLegacyMirrors: false)
     }
 
     func clearSystemFields(for id: UUID) {
-        if let idx = entries.firstIndex(where: { $0.id == id }) {
+        clearSystemFields(for: [id])
+    }
+
+    func clearSystemFields(for ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        for idx in entries.indices where idSet.contains(entries[idx].id) {
             entries[idx].systemFields = nil
+            entries[idx].uploadedCoverHash = nil
         }
-        persist()
+        persist(updateLegacyMirrors: false)
     }
 
     /// Clears CloudKit change tags and sync tokens (e.g. on iCloud sign-out, account switch, or zone purge)
@@ -493,9 +640,10 @@ final class RecipeSyncStore {
     func clearAllCloudMetadata(requeueLocalEntries: Bool) -> [UUID] {
         for idx in entries.indices {
             entries[idx].systemFields = nil
+            entries[idx].uploadedCoverHash = nil
         }
         hasSyncedWithCloud = false
-        pendingDeleteIDs.removeAll()
+        pendingDeleteDates.removeAll()
         pendingUploadIDs.removeAll()
 
         var queued: [UUID] = []
@@ -505,7 +653,7 @@ final class RecipeSyncStore {
                 queued.append(entry.id)
             }
         }
-        persist()
+        persist(updateLegacyMirrors: false)
         return queued
     }
 
@@ -527,6 +675,7 @@ final class RecipeSyncStore {
         let useLocalOrder = !local.isUntouchedStarter && local.latestModifiedAt > remote.latestModifiedAt
         let chosenOrder = useLocalOrder ? local.sortOrder : remote.sortOrder
 
+        let remoteCoverHash = remote.uploadedCoverHash ?? Self.sha256Hex(remote.note.cover)
         let merged = SyncedRecipeEntry(
             id: remote.id,
             recipe: chosenRecipe,
@@ -536,7 +685,8 @@ final class RecipeSyncStore {
             recipeModifiedAt: chosenRecipeDate,
             noteModifiedAt: chosenNoteDate,
             isUntouchedStarter: false,
-            systemFields: remote.systemFields
+            systemFields: remote.systemFields,
+            uploadedCoverHash: remoteCoverHash
         )
 
         let differsFromRemote =
@@ -588,9 +738,21 @@ final class RecipeSyncStore {
            let stored = try? JSONDecoder().decode(PersistedSyncStore.self, from: data) {
             hasSyncedWithCloud = stored.hasSyncedWithCloud
             pendingUploadIDs = Set(stored.pendingUploadIDs)
-            pendingDeleteIDs = Set(stored.pendingDeleteIDs)
+            var loadedDeleteDates: [UUID: Date] = [:]
+            for id in stored.pendingDeleteIDs {
+                loadedDeleteDates[id] = Self.epochZero
+            }
+            if let rawDates = stored.pendingDeleteDates {
+                for (key, date) in rawDates {
+                    if let id = UUID(uuidString: key) {
+                        loadedDeleteDates[id] = date
+                    }
+                }
+            }
+            pendingDeleteDates = loadedDeleteDates
             entries = stored.entries.map { item in
-                let cover = item.hasCover ? (try? Data(contentsOf: coverFileURL(for: item.id))) : nil
+                let rawCover = item.hasCover ? (try? Data(contentsOf: coverFileURL(for: item.id))) : nil
+                let cover = (rawCover?.isEmpty == false) ? rawCover : nil
                 return SyncedRecipeEntry(
                     id: item.id,
                     recipe: item.recipe,
@@ -598,9 +760,10 @@ final class RecipeSyncStore {
                     sortOrder: item.sortOrder,
                     createdAt: item.createdAt,
                     recipeModifiedAt: item.recipeModifiedAt,
-                    noteModifiedAt: item.noteModifiedAt,
+                    noteModifiedAt: max(item.noteModifiedAt, Self.epochZero),
                     isUntouchedStarter: item.isUntouchedStarter,
-                    systemFields: item.systemFields
+                    systemFields: item.systemFields,
+                    uploadedCoverHash: item.uploadedCoverHash
                 )
             }
             sortEntries()
@@ -698,7 +861,7 @@ final class RecipeSyncStore {
     }
 
     private func markPendingSave(_ id: UUID, into mutation: inout RecipeSyncMutation) {
-        pendingDeleteIDs.remove(id)
+        pendingDeleteDates.removeValue(forKey: id)
         pendingUploadIDs.insert(id)
         if !mutation.savedIDs.contains(id) {
             mutation.savedIDs.append(id)
@@ -727,15 +890,20 @@ final class RecipeSyncStore {
         try? FileManager.default.removeItem(at: coverFileURL(for: id))
     }
 
-    func persist() {
+    func persist(updateLegacyMirrors: Bool = true) {
         let fm = FileManager.default
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let serializedDeleteDates = Dictionary(
+            uniqueKeysWithValues: pendingDeleteDates.map { ($0.key.uuidString, $0.value) }
+        )
 
         let payload = PersistedSyncStore(
             version: PersistedSyncStore.currentVersion,
             hasSyncedWithCloud: hasSyncedWithCloud,
             pendingUploadIDs: Array(pendingUploadIDs),
-            pendingDeleteIDs: Array(pendingDeleteIDs),
+            pendingDeleteIDs: Array(pendingDeleteDates.keys),
+            pendingDeleteDates: serializedDeleteDates.isEmpty ? nil : serializedDeleteDates,
             entries: entries.map { entry in
                 PersistedSyncStore.PersistedEntry(
                     id: entry.id,
@@ -748,7 +916,8 @@ final class RecipeSyncStore {
                     recipeModifiedAt: entry.recipeModifiedAt,
                     noteModifiedAt: entry.noteModifiedAt,
                     isUntouchedStarter: entry.isUntouchedStarter,
-                    systemFields: entry.systemFields
+                    systemFields: entry.systemFields,
+                    uploadedCoverHash: entry.uploadedCoverHash
                 )
             }
         )
@@ -758,6 +927,8 @@ final class RecipeSyncStore {
         if let storeData = try? storeEncoder.encode(payload) {
             try? storeData.write(to: syncStoreURL, options: .atomic)
         }
+
+        guard updateLegacyMirrors else { return }
 
         // Maintain backward-compatible mirrors for `recipes.json` and `.recipe-notes.json`.
         let legacyEncoder = JSONEncoder()

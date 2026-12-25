@@ -667,6 +667,8 @@ struct RecipesWorkspaceView: View {
                                         }
                                         Text(studio.recipeSyncStatus.shortStatusText)
                                             .font(.system(size: 10.5, weight: .medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
                                     }
                                     .foregroundStyle(studio.recipeSyncStatus.isWarning ? Color.komaWaiting : .secondary)
                                 }

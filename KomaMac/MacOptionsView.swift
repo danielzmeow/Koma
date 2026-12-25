@@ -205,6 +205,8 @@ struct MacSettingsView: View {
                         Text(studio.recipeSyncStatus.shortStatusText)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         Spacer()
                         Button("Sync Now") {
                             studio.syncRecipesNow()

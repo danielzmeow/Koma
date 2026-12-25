@@ -73,15 +73,22 @@ nonisolated enum RecipeCloudRecordCodec {
     }
 
     static func makeRecord(from entry: SyncedRecipeEntry, coverFileURL: URL?) -> CKRecord {
+        makeRecord(from: entry, coverFileURLProvider: { coverFileURL })
+    }
+
+    static func makeRecord(from entry: SyncedRecipeEntry, coverFileURLProvider: () -> URL?) -> CKRecord {
         let expectedID = recordID(for: entry.id)
         let record: CKRecord
+        let restoredFromSystemFields: Bool
         if let systemFields = entry.systemFields,
            let restored = decodeRecordFromSystemFields(systemFields),
            restored.recordID == expectedID,
            restored.recordType == recordType {
             record = restored
+            restoredFromSystemFields = true
         } else {
             record = CKRecord(recordType: recordType, recordID: expectedID)
+            restoredFromSystemFields = false
         }
 
         let encoder = JSONEncoder()
@@ -90,16 +97,32 @@ nonisolated enum RecipeCloudRecordCodec {
             record[Field.recipeJSON] = jsonData as CKRecordValue
         }
 
+        let currentCoverHash = RecipeSyncStore.sha256Hex(entry.note.cover)
         record[Field.schemaVersion] = 1 as CKRecordValue
         record[Field.favorite] = (entry.note.favorite ? 1 : 0) as CKRecordValue
         record[Field.category] = entry.note.category as CKRecordValue
-        record[Field.coverHash] = RecipeSyncStore.sha256Hex(entry.note.cover) as CKRecordValue
-        record[Field.coverAsset] = coverFileURL.map { CKAsset(fileURL: $0) }
+        record[Field.coverHash] = currentCoverHash as CKRecordValue
+        if currentCoverHash.isEmpty {
+            record[Field.coverAsset] = nil
+        } else if !restoredFromSystemFields || entry.uploadedCoverHash != currentCoverHash {
+            record[Field.coverAsset] = coverFileURLProvider().map { CKAsset(fileURL: $0) }
+        }
         record[Field.sortOrder] = entry.sortOrder as CKRecordValue
-        record[Field.createdAt] = entry.createdAt as CKRecordValue
-        record[Field.recipeModifiedAt] = entry.recipeModifiedAt as CKRecordValue
-        record[Field.noteModifiedAt] = entry.noteModifiedAt as CKRecordValue
+        record[Field.createdAt] = max(entry.createdAt, RecipeSyncStore.epochZero) as CKRecordValue
+        record[Field.recipeModifiedAt] = max(entry.recipeModifiedAt, RecipeSyncStore.epochZero) as CKRecordValue
+        record[Field.noteModifiedAt] = max(entry.noteModifiedAt, RecipeSyncStore.epochZero) as CKRecordValue
         return record
+    }
+
+    static func savedRecordMetadata(from record: CKRecord) -> SavedCloudRecord? {
+        guard let id = uuid(from: record.recordID) else { return nil }
+        return SavedCloudRecord(
+            id: id,
+            systemFields: encodeSystemFields(of: record),
+            recipeModifiedAt: record[Field.recipeModifiedAt] as? Date,
+            noteModifiedAt: record[Field.noteModifiedAt] as? Date,
+            uploadedCoverHash: record[Field.coverHash] as? String
+        )
     }
 
     static func decodeEntry(from record: CKRecord) -> SyncedRecipeEntry? {
@@ -114,15 +137,21 @@ nonisolated enum RecipeCloudRecordCodec {
         let category = (record[Field.category] as? String) ?? ""
         let coverData: Data? = {
             guard let asset = record[Field.coverAsset] as? CKAsset,
-                  let fileURL = asset.fileURL else { return nil }
-            return try? Data(contentsOf: fileURL)
+                  let fileURL = asset.fileURL,
+                  let data = try? Data(contentsOf: fileURL),
+                  !data.isEmpty else { return nil }
+            return data
         }()
 
-        let fallbackDate = record.modificationDate ?? record.creationDate ?? Date(timeIntervalSince1970: 0)
+        let fallbackDate = record.modificationDate ?? record.creationDate ?? RecipeSyncStore.epochZero
         let sortOrder = (record[Field.sortOrder] as? Double) ?? 0
         let createdAt = (record[Field.createdAt] as? Date) ?? record.creationDate ?? fallbackDate
         let recipeModifiedAt = (record[Field.recipeModifiedAt] as? Date) ?? fallbackDate
-        let noteModifiedAt = (record[Field.noteModifiedAt] as? Date) ?? Date(timeIntervalSince1970: 0)
+        let noteModifiedAt = max(
+            (record[Field.noteModifiedAt] as? Date) ?? RecipeSyncStore.epochZero,
+            RecipeSyncStore.epochZero
+        )
+        let coverHash = (record[Field.coverHash] as? String) ?? RecipeSyncStore.sha256Hex(coverData)
 
         return SyncedRecipeEntry(
             id: id,
@@ -133,7 +162,8 @@ nonisolated enum RecipeCloudRecordCodec {
             recipeModifiedAt: recipeModifiedAt,
             noteModifiedAt: noteModifiedAt,
             isUntouchedStarter: false,
-            systemFields: encodeSystemFields(of: record)
+            systemFields: encodeSystemFields(of: record),
+            uploadedCoverHash: coverHash
         )
     }
 }
@@ -167,6 +197,7 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
     private var isStarted = false
     private var activeOperations = 0
     private var isSyncTaskRunning = false
+    private var startTaskGeneration: UInt64 = 0
     private var syncTaskGeneration: UInt64 = 0
     private var lastSyncedAt: Date?
     private var lastForegroundSyncAt: Date?
@@ -189,6 +220,7 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
     func start() {
         guard !isStarted else { return }
         isStarted = true
+        lastForegroundSyncAt = Date()
 
         guard Self.canInitializeCloudKit(containerIdentifier: containerIdentifier) else {
             status = .accountUnavailable(.notConfigured)
@@ -203,22 +235,33 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
         isStarted = false
         startTask?.cancel()
         startTask = nil
-        syncTask?.cancel()
-        syncTask = nil
+        resetActiveEngineState()
         if let accountObserver {
             NotificationCenter.default.removeObserver(accountObserver)
             self.accountObserver = nil
         }
+        container = nil
+        status = .disabled
+    }
+
+    private func resetActiveEngineState() {
+        syncTask?.cancel()
+        syncTask = nil
+        syncTaskGeneration &+= 1
         syncEngine = nil
         delegateProxy = nil
-        container = nil
         activeOperations = 0
         isSyncTaskRunning = false
-        status = .disabled
     }
 
     func enqueue(mutation: RecipeSyncMutation) {
         guard !mutation.isEmpty, let syncEngine else { return }
+        if !mutation.cancelledDeleteIDs.isEmpty {
+            let removals: [CKSyncEngine.PendingRecordZoneChange] = mutation.cancelledDeleteIDs.map {
+                .deleteRecord(RecipeCloudRecordCodec.recordID(for: $0))
+            }
+            syncEngine.state.remove(pendingRecordZoneChanges: removals)
+        }
         var changes: [CKSyncEngine.PendingRecordZoneChange] = []
         changes.reserveCapacity(mutation.savedIDs.count + mutation.deletedIDs.count)
         for id in mutation.savedIDs {
@@ -227,7 +270,9 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
         for id in mutation.deletedIDs {
             changes.append(.deleteRecord(RecipeCloudRecordCodec.recordID(for: id)))
         }
-        syncEngine.state.add(pendingRecordZoneChanges: changes)
+        if !changes.isEmpty {
+            syncEngine.state.add(pendingRecordZoneChanges: changes)
+        }
     }
 
     func syncNow() {
@@ -249,6 +294,9 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
         guard isStarted else { return }
         if case .accountUnavailable = status {
             syncNow()
+            return
+        }
+        if isSyncTaskRunning || startTask != nil {
             return
         }
         if let last = lastForegroundSyncAt, Date().timeIntervalSince(last) < 15 {
@@ -276,8 +324,15 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
 
     private func bootEngine(triggerExplicitSync: Bool) {
         startTask?.cancel()
+        startTaskGeneration &+= 1
+        let generation = startTaskGeneration
         startTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.startTaskGeneration == generation {
+                    self.startTask = nil
+                }
+            }
             let ckContainer = self.container ?? CKContainer(identifier: self.containerIdentifier)
             self.container = ckContainer
 
@@ -300,12 +355,10 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
                     self.triggerFetchAndSend()
                 }
             case .noAccount:
-                self.syncEngine = nil
-                self.delegateProxy = nil
+                self.resetActiveEngineState()
                 self.status = .accountUnavailable(.noAccount)
             case .restricted:
-                self.syncEngine = nil
-                self.delegateProxy = nil
+                self.resetActiveEngineState()
                 self.status = .accountUnavailable(.restricted)
             case .temporarilyUnavailable:
                 self.status = .accountUnavailable(.temporarilyUnavailable)
@@ -428,13 +481,15 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
         case .willFetchChanges, .willSendChanges:
             activeOperations += 1
             if activeOperations == 1 {
-                hadErrorInCurrentCycle = false
+                if !isSyncTaskRunning {
+                    hadErrorInCurrentCycle = false
+                }
                 status = .syncing
             }
 
         case .didFetchChanges, .didSendChanges:
             activeOperations = max(0, activeOperations - 1)
-            if activeOperations == 0, isStarted, !hadErrorInCurrentCycle {
+            if activeOperations == 0, !isSyncTaskRunning, isStarted, !hadErrorInCurrentCycle {
                 let now = Date()
                 lastSyncedAt = now
                 status = .synced(now)
@@ -457,26 +512,44 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
         guard !pendingChanges.isEmpty else { return nil }
 
         var recordsByID: [CKRecord.ID: CKRecord] = [:]
-        var missingSaveChanges: [CKSyncEngine.PendingRecordZoneChange] = []
+        var validChanges: [CKSyncEngine.PendingRecordZoneChange] = []
+        var staleChanges: [CKSyncEngine.PendingRecordZoneChange] = []
+        validChanges.reserveCapacity(pendingChanges.count)
 
         for change in pendingChanges {
-            if case .saveRecord(let recordID) = change {
+            switch change {
+            case .saveRecord(let recordID):
                 if let id = RecipeCloudRecordCodec.uuid(from: recordID),
                    let entry = store.entry(id: id) {
-                    let coverURL = store.ensureCoverFile(for: id)
-                    recordsByID[recordID] = RecipeCloudRecordCodec.makeRecord(from: entry, coverFileURL: coverURL)
+                    recordsByID[recordID] = RecipeCloudRecordCodec.makeRecord(from: entry) {
+                        store.stageCoverFileForUpload(for: id)
+                    }
+                    validChanges.append(change)
                 } else {
-                    missingSaveChanges.append(change)
+                    staleChanges.append(change)
                 }
+
+            case .deleteRecord(let recordID):
+                if let id = RecipeCloudRecordCodec.uuid(from: recordID),
+                   store.pendingDeleteIDs.contains(id) {
+                    validChanges.append(change)
+                } else {
+                    staleChanges.append(change)
+                }
+
+            @unknown default:
+                validChanges.append(change)
             }
         }
 
-        if !missingSaveChanges.isEmpty {
-            syncEngine.state.remove(pendingRecordZoneChanges: missingSaveChanges)
+        if !staleChanges.isEmpty {
+            syncEngine.state.remove(pendingRecordZoneChanges: staleChanges)
         }
 
+        guard !validChanges.isEmpty else { return nil }
+
         let snapshot = recordsByID
-        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pendingChanges) { recordID in
+        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: validChanges) { recordID in
             snapshot[recordID]
         }
     }
@@ -496,6 +569,8 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
                     })
                 }
             } else {
+                // Also requeue any non-starter local entries without systemFields (e.g. after a prior signOut).
+                _ = store.requeueUnsyncedLocalEntries()
                 syncEngine.state.add(pendingDatabaseChanges: [
                     .saveZone(CKRecordZone(zoneID: RecipeCloudRecordCodec.zoneID))
                 ])
@@ -554,6 +629,10 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
         let decodedEntries: [SyncedRecipeEntry] = fetched.modifications.compactMap { mod in
             RecipeCloudRecordCodec.decodeEntry(from: mod.record)
         }
+        let skippedCount = fetched.modifications.count - decodedEntries.count
+        if skippedCount > 0 {
+            onLog?("iCloud skipped \(skippedCount) undecodable recipe record(s)")
+        }
         let deletedIDs: [UUID] = fetched.deletions.compactMap { deletion in
             guard deletion.recordType == RecipeCloudRecordCodec.recordType else { return nil }
             return RecipeCloudRecordCodec.uuid(from: deletion.recordID)
@@ -575,20 +654,31 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
     ) {
         var didMutateStore = false
 
-        for saved in sent.savedRecords {
-            if let id = RecipeCloudRecordCodec.uuid(from: saved.recordID) {
-                store.didSaveToCloud(id: id, systemFields: RecipeCloudRecordCodec.encodeSystemFields(of: saved))
-            }
+        let savedBatch = sent.savedRecords.compactMap { RecipeCloudRecordCodec.savedRecordMetadata(from: $0) }
+        if !savedBatch.isEmpty {
+            store.didSaveToCloud(savedBatch)
         }
 
-        for deletedRecordID in sent.deletedRecordIDs {
-            if let id = RecipeCloudRecordCodec.uuid(from: deletedRecordID) {
-                store.didDeleteFromCloud(id: id)
-            }
-        }
-
+        var completedDeleteIDs = sent.deletedRecordIDs.compactMap { RecipeCloudRecordCodec.uuid(from: $0) }
+        var systemFieldsToClear: [UUID] = []
         var retryChanges: [CKSyncEngine.PendingRecordZoneChange] = []
         var needsZoneSave = false
+
+        for (recordID, error) in sent.failedRecordDeletes {
+            switch error.code {
+            case .unknownItem, .zoneNotFound:
+                if let id = RecipeCloudRecordCodec.uuid(from: recordID) {
+                    completedDeleteIDs.append(id)
+                }
+            default:
+                hadErrorInCurrentCycle = true
+                handleSyncError(error)
+            }
+        }
+
+        if !completedDeleteIDs.isEmpty {
+            store.didDeleteFromCloud(ids: completedDeleteIDs)
+        }
 
         for failed in sent.failedRecordSaves {
             let recordID = failed.record.recordID
@@ -601,18 +691,21 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
                     for id in mutation.savedIDs {
                         retryChanges.append(.saveRecord(RecipeCloudRecordCodec.recordID(for: id)))
                     }
+                } else {
+                    hadErrorInCurrentCycle = true
+                    handleSyncError(failed.error)
                 }
 
             case .zoneNotFound:
                 needsZoneSave = true
                 if let id = RecipeCloudRecordCodec.uuid(from: recordID) {
-                    store.clearSystemFields(for: id)
+                    systemFieldsToClear.append(id)
                 }
                 retryChanges.append(.saveRecord(recordID))
 
             case .unknownItem:
                 if let id = RecipeCloudRecordCodec.uuid(from: recordID) {
-                    store.clearSystemFields(for: id)
+                    systemFieldsToClear.append(id)
                     retryChanges.append(.saveRecord(recordID))
                 }
 
@@ -624,6 +717,10 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
                 hadErrorInCurrentCycle = true
                 handleSyncError(failed.error)
             }
+        }
+
+        if !systemFieldsToClear.isEmpty {
+            store.clearSystemFields(for: systemFieldsToClear)
         }
 
         if needsZoneSave {
