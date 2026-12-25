@@ -186,8 +186,19 @@ final class PhotoTransferService: ObservableObject {
     // MARK: Library location
 
     static var libraryRoot: URL {
+        #if os(macOS)
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            let realHome = URL(fileURLWithPath: String(cString: dir), isDirectory: true)
+            return realHome
+                .appendingPathComponent("Pictures", isDirectory: true)
+                .appendingPathComponent("Koma", isDirectory: true)
+        }
+        return FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Koma", isDirectory: true)
+        #else
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Koma", isDirectory: true)
+        #endif
     }
 
     let library = ImportLibrary(root: PhotoTransferService.libraryRoot)
