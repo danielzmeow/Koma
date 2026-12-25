@@ -19,16 +19,20 @@ final class ActivityLogStore: ObservableObject {
     func append(_ line: String) {
         let stamp = Self.timeFormatter.string(from: Date())
         lines.append("[\(stamp)] \(line)")
-        if lines.count > 300 { lines.removeFirst(lines.count - 300) }
+        if lines.count > 1000 { lines.removeFirst(lines.count - 1000) }
     }
 
     func replace(with newLines: [String]) {
         lines = newLines
     }
 
+    func clear() {
+        lines.removeAll()
+    }
+
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
+        f.dateFormat = "HH:mm:ss.SSS"
         return f
     }()
 }

@@ -6,9 +6,19 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct ActivityView: View {
     @ObservedObject var logStore: ActivityLogStore
+    @State private var copied = false
+
+    private var exportPayload: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        let ios = UIDevice.current.systemVersion
+        let header = "# Koma \(version) (\(build)) · iOS \(ios) · \(ISO8601DateFormatter().string(from: Date()))"
+        return ([header] + logStore.lines).joined(separator: "\n")
+    }
 
     var body: some View {
         ZStack {
@@ -17,6 +27,36 @@ struct ActivityView: View {
         }
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    UIPasteboard.general.string = exportPayload
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                }
+                .disabled(logStore.lines.isEmpty)
+                .accessibilityLabel("Copy Activity Log")
+
+                ShareLink(item: exportPayload) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .disabled(logStore.lines.isEmpty)
+                .accessibilityLabel("Share Activity Log")
+
+                Button(role: .destructive) {
+                    logStore.clear()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .disabled(logStore.lines.isEmpty)
+                .accessibilityLabel("Clear Activity Log")
+            }
+        }
     }
 
     @ViewBuilder

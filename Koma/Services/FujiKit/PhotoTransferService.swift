@@ -443,6 +443,7 @@ final class PhotoTransferService: ObservableObject {
         wifiBackgroundTask = handle
         let token = backgroundTask.begin { [weak self, weak handle] in
             guard let self, let handle, self.wifiBackgroundTask === handle else { return }
+            self.log("Wi-Fi import background time expired; cancelling")
             handle.finish(scheduler: self.backgroundTask)
             self.wifiBackgroundTask = nil
             self.activeTask?.cancel()
@@ -531,6 +532,7 @@ final class PhotoTransferService: ObservableObject {
                     }
                 } catch let error as ImportError where source.route == .wifi && error.isLinkFailure {
                     guard !Task.isCancelled, self.currentCameraSource === source else { break }
+                    self.log("Wi-Fi thumbnail link failure; closing gallery: \(error)")
                     self.disconnectCamera()
                     break
                 } catch {
