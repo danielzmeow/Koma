@@ -838,7 +838,7 @@ final class PhotoTransferService: ObservableObject {
                     #if os(iOS)
                     if autoSaveToPhotos, source.route != .photos, [.jpeg, .heif, .movie].contains(item.kind) {
                         do { try await saveToPhotosLibrary(url: url, kind: item.kind) }
-                        catch { lastError = String(localized: "Saved in Koma only: \(error.localizedDescription)") }
+                        catch { lastError = String(localized: "Saved in Koma only: \(CameraStudioService.describeError(error))") }
                     }
                     #endif
                 case .failed(let item, let reason):
@@ -880,7 +880,7 @@ final class PhotoTransferService: ObservableObject {
             let (failed, _) = await consumer.value
             resultText = Task.isCancelled ? String(localized: "Cancelled") : nil
             statusMessage = resultText
-            if !Task.isCancelled { lastError = error.localizedDescription }
+            if !Task.isCancelled { lastError = CameraStudioService.describeError(error) }
             return failed
         }
     }

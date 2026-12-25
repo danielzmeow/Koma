@@ -81,13 +81,48 @@ final class CameraStudioService: ObservableObject {
     @Published private(set) var isUSBConnected = false
     @Published private(set) var isConnectingUSB = false
     @Published private(set) var isUsingDemoUSB = false
+    @Published private(set) var usbCameraModel: String?
+    @Published private(set) var usbCameraFirmware: String?
+    @Published private(set) var usbWriteStatus: CameraCompatibility.USBWriteStatus?
     @Published private(set) var cameraSlots: [SlotSnapshot] = []
     @Published private(set) var lastSlotReports: [SlotReport] = []
+    @Published private(set) var lastSlotReportEventID: UUID?
     @Published private(set) var lastLiveSnapshot: LiveSnapshot?
     @Published private(set) var lastSlotBackupURL: URL?
     @Published private(set) var isWorkingOnSlots = false
     @Published private(set) var slotStatusMessage: String?
     @Published private(set) var slotError: String?
+
+    func clearSlotError() {
+        slotError = nil
+    }
+
+    func clearSlotStatusMessage() {
+        slotStatusMessage = nil
+    }
+
+    var usbCameraDisplayLabel: String? {
+        guard let model = usbCameraModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
+            return nil
+        }
+        if let fw = usbCameraFirmware?.trimmingCharacters(in: .whitespacesAndNewlines), !fw.isEmpty {
+            return "\(model) · fw \(fw)"
+        }
+        return model
+    }
+
+    /// Formats FujiKit errors (which conform to CustomStringConvertible rather than LocalizedError)
+    /// into readable messages instead of default NSError domain/code strings.
+    static func describeError(_ error: Error) -> String {
+        if let cameraError = error as? CameraError { return cameraError.description }
+        if let rawError = error as? RawConvError { return rawError.description }
+        if let importError = error as? ImportError { return importError.description }
+        if let bleError = error as? FujiBLEError { return bleError.description }
+        if let localized = error as? LocalizedError, let desc = localized.errorDescription, !desc.isEmpty {
+            return desc
+        }
+        return error.localizedDescription
+    }
 
     // MARK: 3. USB-C In-Camera RAW Conversion (FujiRawConverter)
 
@@ -120,13 +155,19 @@ final class CameraStudioService: ObservableObject {
     private var usbConnectTask: Task<Void, Never>?
     private var rawConverter: FujiRawConverter?
     private var rawConnectTask: Task<Void, Never>?
+    private let backupsDirectoryURL: URL
+    private let usbLinkFactory: ((@escaping @Sendable (String) -> Void) -> any CameraLinking)?
 
     init(
         recipeDirectory: URL? = nil,
+        backupsDirectory: URL? = nil,
         defaults: UserDefaults = .standard,
-        cloudSyncFactory: ((RecipeSyncStore) -> any RecipeCloudSyncing)? = nil
+        cloudSyncFactory: ((RecipeSyncStore) -> any RecipeCloudSyncing)? = nil,
+        usbLinkFactory: ((@escaping @Sendable (String) -> Void) -> any CameraLinking)? = nil
     ) {
         self.defaults = defaults
+        self.backupsDirectoryURL = backupsDirectory ?? Self.backupsDir
+        self.usbLinkFactory = usbLinkFactory
         let directory = recipeDirectory ?? PhotoTransferService.libraryRoot
         let store = RecipeSyncStore(directory: directory, starterRecipes: Self.starterRecipes)
         self.recipeSyncStore = store
@@ -224,7 +265,7 @@ final class CameraStudioService: ObservableObject {
                 }
             } catch {
                 await MainActor.run { [weak self] in
-                    self?.lookError = "\(error)"
+                    self?.lookError = Self.describeError(error)
                     self?.isScanningLooks = false
                 }
             }
@@ -280,7 +321,7 @@ final class CameraStudioService: ObservableObject {
             enqueueCloudMutation(mutation)
             slotStatusMessage = String(localized: "Imported recipes from \(url.lastPathComponent)")
         } catch {
-            slotError = String(localized: "Import failed: \(error.localizedDescription)")
+            slotError = String(localized: "Import failed: \(Self.describeError(error))")
         }
     }
 
@@ -312,11 +353,17 @@ final class CameraStudioService: ObservableObject {
             await self.disconnectUSBRecipes(clearMessages: false)
             guard !Task.isCancelled else { return }
 
-            let link: any CameraLinking = useDemo
-                ? MockCameraLink(scenario: .success, model: "X100VI")
-                : CameraLink.usb(searchTimeout: .seconds(30)) { [weak self] msg in
-                    Task { @MainActor [weak self] in self?.log("USB Recipe: \(msg)") }
-                }
+            let logHandler: @Sendable (String) -> Void = { [weak self] msg in
+                Task { @MainActor [weak self] in self?.log("USB Recipe: \(msg)") }
+            }
+            let link: any CameraLinking
+            if useDemo {
+                link = MockCameraLink(scenario: .success, model: "X100VI")
+            } else if let usbLinkFactory = self.usbLinkFactory {
+                link = usbLinkFactory(logHandler)
+            } else {
+                link = CameraLink.usb(searchTimeout: .seconds(30), log: logHandler)
+            }
             self.activeCameraLink = link
 
             self.usbStateTask = Task { [weak self] in
@@ -331,17 +378,39 @@ final class CameraStudioService: ObservableObject {
                 try await link.connect()
                 try Task.checkCancellation()
                 self.isUSBConnected = true
-                if let realLink = link as? CameraLink {
-                    let snapshots = try await realLink.fujiCamera.readAll()
-                    try Task.checkCancellation()
-                    self.cameraSlots = snapshots
-                    let info = await realLink.fujiCamera.deviceInfo
-                    self.findBackup(serial: info.serialNumber, firmware: info.deviceVersion)
-                    self.slotStatusMessage = String(localized: "Connected · Read \(snapshots.count) slots")
+                let backup = try await link.readSlots()
+                try Task.checkCancellation()
+                self.cameraSlots = backup.slots
+                let info = await link.deviceInfo
+                if useDemo {
+                    self.usbCameraModel = "Demo X100VI"
+                    self.usbCameraFirmware = nil
+                    self.usbWriteStatus = .verified
+                    self.findBackup(serial: backup.serial, firmware: backup.firmware)
+                    self.slotStatusMessage = String(localized: "Demo X100VI ready · \(backup.slots.count) slots")
                 } else {
-                    self.cameraSlots = Self.demoSnapshots(from: (link as? MockCameraLink)?.slots ?? [:])
-                    self.findBackup(serial: "demo", firmware: "demo")
-                    self.slotStatusMessage = String(localized: "Demo X100VI ready · 7 slots")
+                    let rawModel = info?.model ?? backup.model
+                    let rawFirmware = info?.deviceVersion ?? backup.firmware ?? ""
+                    let rawSerial = info?.serialNumber ?? backup.serial
+                    let trimmedModel = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedFirmware = rawFirmware.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.usbCameraModel = trimmedModel.isEmpty ? nil : trimmedModel
+                    self.usbCameraFirmware = trimmedFirmware.isEmpty ? nil : trimmedFirmware
+                    let writeStatus = CameraCompatibility.usbWriteStatus(model: rawModel, firmware: rawFirmware)
+                    self.usbWriteStatus = writeStatus
+                    self.findBackup(serial: rawSerial, firmware: rawFirmware)
+                    let name = self.usbCameraModel
+                    if writeStatus == .verified {
+                        if let name {
+                            self.slotStatusMessage = String(localized: "Connected to \(name)")
+                        } else {
+                            self.slotStatusMessage = String(localized: "Camera connected")
+                        }
+                    } else if let name {
+                        self.slotStatusMessage = String(localized: "Connected to \(name) (Read-only)")
+                    } else {
+                        self.slotStatusMessage = String(localized: "Camera connected (Read-only)")
+                    }
                 }
                 self.log("USB recipe link ready (\(useDemo ? "demo" : "hardware"))")
             } catch is CancellationError {
@@ -353,9 +422,12 @@ final class CameraStudioService: ObservableObject {
                     return
                 }
                 self.isUSBConnected = false
-                self.slotError = "\(error)"
+                self.usbCameraModel = nil
+                self.usbCameraFirmware = nil
+                self.usbWriteStatus = nil
+                self.slotError = Self.describeError(error)
                 self.slotStatusMessage = nil
-                self.log("USB recipe connect failed: \(error)")
+                self.log("USB recipe connect failed: \(Self.describeError(error))")
             }
         }
     }
@@ -378,9 +450,15 @@ final class CameraStudioService: ObservableObject {
         }
         activeCameraLink = nil
         cameraSlots = []
+        lastSlotReports = []
+        lastSlotReportEventID = nil
+        lastLiveSnapshot = nil
         lastSlotBackupURL = nil
         isUSBConnected = false
         isUsingDemoUSB = false
+        usbCameraModel = nil
+        usbCameraFirmware = nil
+        usbWriteStatus = nil
         usbLinkState = .searching
         if clearMessages {
             slotStatusMessage = nil
@@ -390,7 +468,7 @@ final class CameraStudioService: ObservableObject {
 
     private func findBackup(serial: String?, firmware: String?) {
         guard let serial, !serial.isEmpty else { return }
-        let files = (try? FileManager.default.contentsOfDirectory(at: Self.backupsDir,
+        let files = (try? FileManager.default.contentsOfDirectory(at: backupsDirectoryURL,
             includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         let candidates = files.filter { $0.lastPathComponent.hasPrefix("slots-") && $0.pathExtension == "json" }
         lastSlotBackupURL = candidates.sorted { $0.lastPathComponent > $1.lastPathComponent }.first {
@@ -405,7 +483,7 @@ final class CameraStudioService: ObservableObject {
             let backup = try SlotBackup.decode(Data(contentsOf: url))
             try SlotBackup.validateTargets(backup.slots.map(\.slot), protected: [])
             return backup
-        } catch { slotError = error.localizedDescription; return nil }
+        } catch { slotError = Self.describeError(error); return nil }
     }
 
     func apply(_ request: SlotChange) {
@@ -418,7 +496,7 @@ final class CameraStudioService: ObservableObject {
         slotError = nil
         slotStatusMessage = String(localized: "Backing up current slots…")
         let expected = cameraSlots
-        let directory = Self.backupsDir
+        let directory = backupsDirectoryURL
         let backupFile = directory.appendingPathComponent("slots-\(SlotBackup.fileStamp())-\(UUID().uuidString).json")
         Task {
             defer { isWorkingOnSlots = false }
@@ -444,17 +522,23 @@ final class CameraStudioService: ObservableObject {
                     report = try await link.restore(saved, protectedSlots: [], onBackup: backup)
                 }
                 lastSlotReports = report.slotReports
+                lastSlotReportEventID = UUID()
                 slotStatusMessage = report.isClean ? String(localized: "Read-back verified.") : String(localized: "Check the slot report.")
             } catch {
-                slotError = error.localizedDescription
+                slotError = Self.describeError(error)
                 slotStatusMessage = nil
+                log("USB slot operation failed: \(Self.describeError(error))")
             }
-            if FileManager.default.fileExists(atPath: backupFile.path) { lastSlotBackupURL = backupFile }
-            if let real = link as? CameraLink {
-                do { cameraSlots = try await real.fujiCamera.readAll() }
-                catch { cameraSlots = []; slotError = String(localized: "Reconnect to reload camera slots.") }
-            } else if let mock = link as? MockCameraLink {
-                cameraSlots = Self.demoSnapshots(from: mock.slots)
+            let didAttemptWrite = FileManager.default.fileExists(atPath: backupFile.path)
+            if didAttemptWrite {
+                lastSlotBackupURL = backupFile
+                do { cameraSlots = try await link.readSlots().slots }
+                catch {
+                    cameraSlots = []
+                    if slotError == nil {
+                        slotError = String(localized: "Reconnect to reload camera slots.")
+                    }
+                }
             }
         }
     }
@@ -480,8 +564,9 @@ final class CameraStudioService: ObservableObject {
                 self.slotStatusMessage = String(localized: "Live look applied (\(report.write.written.count)/\(report.write.attempted) props).")
                 self.log("Applied live look \(recipe.name): \(report.write.line)")
             } catch {
-                self.slotError = "\(error)"
+                self.slotError = Self.describeError(error)
                 self.slotStatusMessage = nil
+                self.log("Live look apply failed: \(Self.describeError(error))")
             }
         }
     }
@@ -501,8 +586,9 @@ final class CameraStudioService: ObservableObject {
                 self.slotStatusMessage = String(localized: "Previous live shooting state restored.")
                 self.log("Restored live look snapshot.")
             } catch {
-                self.slotError = "\(error)"
+                self.slotError = Self.describeError(error)
                 self.slotStatusMessage = nil
+                self.log("Live look restore failed: \(Self.describeError(error))")
             }
         }
     }
@@ -543,7 +629,7 @@ final class CameraStudioService: ObservableObject {
                     await self.disconnectRawConverter(clearMessages: true)
                     return
                 }
-                self.rawConvError = "\(error)"
+                self.rawConvError = Self.describeError(error)
                 self.rawConvStatus = nil
             }
         }
@@ -605,9 +691,15 @@ final class CameraStudioService: ObservableObject {
         activeCameraLink = nil
         rawConverter = nil
         cameraSlots = []
+        lastSlotReports = []
+        lastSlotReportEventID = nil
+        lastLiveSnapshot = nil
         lastSlotBackupURL = nil
         isUSBConnected = false
         isUsingDemoUSB = false
+        usbCameraModel = nil
+        usbCameraFirmware = nil
+        usbWriteStatus = nil
         usbLinkState = .searching
         rawConvCameraInfo = nil
         loadedRAFResult = nil
@@ -644,7 +736,7 @@ final class CameraStudioService: ObservableObject {
                 self.rawConvStatus = String(localized: "Loaded \(url.lastPathComponent) (\(res.rafBytes / 1_048_576) MB · \(res.rafModel))")
                 self.log("Uploaded RAF \(url.lastPathComponent) for X-Processor rendering")
             } catch {
-                self.rawConvError = "\(error)"
+                self.rawConvError = Self.describeError(error)
                 self.rawConvStatus = nil
             }
         }
@@ -709,7 +801,7 @@ final class CameraStudioService: ObservableObject {
                 _ = saveToPhotos
                 #endif
             } catch {
-                self.rawConvError = "\(error)"
+                self.rawConvError = Self.describeError(error)
                 self.rawConvStatus = nil
             }
         }
@@ -751,9 +843,9 @@ final class CameraStudioService: ObservableObject {
                 self.bleBackupStatus = String(localized: "Backed up \(kb) KB in \(secs)s (\(check))")
                 self.log("BLE settings backup saved to \(fileName) (\(backup.data.count) bytes)")
             } catch {
-                self.bleBackupError = "\(error)"
+                self.bleBackupError = Self.describeError(error)
                 self.bleBackupStatus = nil
-                self.log("BLE settings backup failed: \(error)")
+                self.log("BLE settings backup failed: \(Self.describeError(error))")
             }
         }
     }
@@ -765,7 +857,7 @@ final class CameraStudioService: ObservableObject {
             let data = try Data(contentsOf: url)
             inspectSettingsData(data, fileName: url.lastPathComponent)
         } catch {
-            bleBackupError = String(localized: "Could not open \(url.lastPathComponent): \(error.localizedDescription)")
+            bleBackupError = String(localized: "Could not open \(url.lastPathComponent): \(Self.describeError(error))")
         }
     }
 
