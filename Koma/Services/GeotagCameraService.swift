@@ -93,6 +93,10 @@ final class GeotagCameraService: NSObject, ObservableObject {
     private var handshake: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
     private var retry: Task<Void, Never>?
+    private var isAutoRecovering = false
+    private var isDiscovering = false
+    private var activeConnectStartDelay = 0
+    private var didFallbackToImmediateConnect = false
 
     func bootstrap() {
         guard central == nil else { connectPairedIfNeeded(); return }
@@ -143,6 +147,10 @@ final class GeotagCameraService: NSObject, ObservableObject {
         )
         #if targetEnvironment(simulator) && DEBUG
         if central?.state != .poweredOn {
+            isScanningForPairing = false
+            resetLink("new pairing")
+            failedAttempts = 0
+            connectionError = nil
             pairedCamera = camera
             state = .ready
             onPaired?()
@@ -220,9 +228,15 @@ final class GeotagCameraService: NSObject, ObservableObject {
 
     private func resetLink(_ reason: String, disconnect: Bool = true) {
         retry?.cancel()
+        retry = nil
         deadline?.cancel()
+        deadline = nil
         handshake?.cancel()
         handshake = nil
+        isAutoRecovering = false
+        isDiscovering = false
+        activeConnectStartDelay = 0
+        didFallbackToImmediateConnect = false
         driver?.stop()
         driver = nil
         pendingLocationRequest = false
@@ -247,17 +261,19 @@ final class GeotagCameraService: NSObject, ObservableObject {
         !demo && (isActive || isPairing) && peripheral === p && target?.identifier == p.identifier
     }
 
-    private func connectPairedIfNeeded() {
+    private func connectPairedIfNeeded(startDelay: Int = 0) {
         guard !demo, !isScanningForPairing, central?.state == .poweredOn else { return }
         guard let target else { state = .noCamera; return }
         guard isActive || isPairing else { state = .paused; return }
         if let p = peripheral {
-            if p.state == .connected, state != .handshaking, state != .ready { discover(p) }
+            if p.state == .connected, !isDiscovering, bridge == nil, state != .ready { discover(p) }
             if p.state != .disconnected { return }
+            let recovering = isAutoRecovering
             resetLink("disconnected", disconnect: false)
+            isAutoRecovering = recovering
         }
         if let known = central.retrievePeripherals(withIdentifiers: [target.identifier]).first {
-            connect(to: known)
+            connect(to: known, startDelay: startDelay)
         } else {
             state = .searching
             if isPairing { armDeadline("finding camera", seconds: 30) }
@@ -268,74 +284,176 @@ final class GeotagCameraService: NSObject, ObservableObject {
         }
     }
 
-    private func connect(to p: CBPeripheral) {
+    private func connect(to p: CBPeripheral, startDelay: Int = 0) {
         retry?.cancel()
+        retry = nil
+        isDiscovering = false
         peripheral = p
         p.delegate = self
-        state = .connecting
+        if state != .connecting { state = .connecting }
         // Koko keeps an unbounded pending background connection for a saved
         // camera. A user-initiated pairing attempt must be cancellable and finite.
         if isPairing { armDeadline("connecting for pairing", seconds: 45) }
-        central.connect(p, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
+        activeConnectStartDelay = startDelay
+        central.connect(p, options: Self.connectOptions(startDelay: startDelay))
     }
 
     private func armDeadline(_ step: String, seconds: Int) {
         deadline?.cancel()
         deadline = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-            self?.failed(FujiBLEError.timeout(step))
+            guard let self, !Task.isCancelled else { return }
+            self.failed(FujiBLEError.timeout(step))
         }
     }
 
     private func discover(_ p: CBPeripheral) {
-        guard owns(p), state != .handshaking, state != .ready else { return }
-        state = .handshaking
+        guard owns(p), !isDiscovering, bridge == nil, state != .ready else { return }
+        isDiscovering = true
+        if !isAutoRecovering, state != .handshaking { state = .handshaking }
         armDeadline("discovering camera services", seconds: 30)
         p.discoverServices(nil)
     }
 
-    private func failed(_ error: Error, dropped: Bool = false) {
+    func failed(_ error: Error, dropped: Bool = false) {
         let stale = FujiBLEFlows.isStaleBond(error)
         let reason: Error = stale ? FujiBLEError.staleBond(target?.name ?? "camera") : error
         log("Bluetooth: \(reason)")
         failedAttempts += 1
-        let action = Self.recovery(after: reason, state: state, dropped: dropped,
-                                   pairing: isPairing, attempts: failedAttempts)
+        let pairing = isPairing
+        let previousState = state
+        let action = Self.recovery(after: reason, state: previousState, dropped: dropped,
+                                   pairing: pairing, attempts: failedAttempts)
         resetLink("connection ended", disconnect: !dropped)
-        state = .disconnected
         switch action {
         case .reconnect:
-            // Submit the durable connection while iOS is still delivering the
-            // background disconnect event. A delayed Task may be suspended.
-            connectPairedIfNeeded()
+            connectionError = nil
+            isAutoRecovering = !pairing && isActive
+            let next = Self.stateForRetry(pairing: pairing, active: isActive)
+            if state != next { state = next }
+            // Submit the durable connection now; bounded backoff is delegated to
+            // CoreBluetooth so it continues while the app is suspended.
+            connectPairedIfNeeded(startDelay: pairing ? 0 : Self.reconnectDelay(after: failedAttempts))
         case .retry:
+            connectionError = nil
+            isAutoRecovering = !pairing && isActive
+            let next = Self.stateForRetry(pairing: pairing, active: isActive)
+            if state != next { state = next }
+            let delay = Self.retryDelay(after: failedAttempts)
             retry = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                self?.connectPairedIfNeeded()
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.retry = nil
+                self.connectPairedIfNeeded()
             }
         case .stop:
+            isAutoRecovering = false
             connectionError = String(describing: reason)
-            if isPairing {
+            if pairing {
                 candidate = nil
                 isPairing = false
                 state = pairedCamera == nil ? .noCamera : .disconnected
                 startPairingScan()
+            } else {
+                state = pairedCamera == nil ? .noCamera : (isActive ? .disconnected : .paused)
             }
         }
     }
 
     enum Recovery { case reconnect, retry, stop }
 
+    static let retryDelays: [Duration] = [.seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30)]
+
+    static func retryDelay(after attempts: Int) -> Duration {
+        let index = min(max(attempts - 1, 0), retryDelays.count - 1)
+        return retryDelays[index]
+    }
+
+    /// Whole seconds passed to `CBConnectPeripheralOptionStartDelayKey`. The
+    /// first failure connects immediately; repeated failures back off up to 30
+    /// seconds. A zero delay is omitted from the connect options entirely.
+    static let reconnectDelays: [Int] = [0, 2, 4, 8, 16, 30]
+
+    static func reconnectDelay(after attempts: Int) -> Int {
+        let index = min(max(attempts - 1, 0), reconnectDelays.count - 1)
+        return reconnectDelays[index]
+    }
+
+    static func connectOptions(startDelay: Int) -> [String: Any] {
+        var options: [String: Any] = [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true]
+        if startDelay > 0 {
+            options[CBConnectPeripheralOptionStartDelayKey] = NSNumber(value: startDelay)
+        }
+        return options
+    }
+
+    static func shouldFallbackWithoutStartDelay(
+        error: Error, startDelay: Int, pairing: Bool, fallbackUsed: Bool
+    ) -> Bool {
+        guard !pairing, !fallbackUsed, startDelay > 0 else { return false }
+        let ns = error as NSError
+        return ns.domain == CBErrorDomain && ns.code == CBError.Code.invalidParameters.rawValue
+    }
+
+    /// State shown while a saved camera automatically recovers. Keep the UI in
+    /// one busy state instead of flashing away/connecting/handshaking and never
+    /// report ready before a fresh registration succeeds.
+    static func stateForRetry(pairing: Bool, active: Bool) -> CameraConnectionState {
+        if pairing { return .connecting }
+        return active ? .connecting : .paused
+    }
+
+    static func isTransientLinkError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if FujiBLEFlows.isStaleBond(error) { return false }
+        if let error = error as? FujiBLEError {
+            switch error {
+            case .disconnected, .timeout: return true
+            default: return false
+            }
+        }
+        let ns = error as NSError
+        guard ns.domain == CBErrorDomain else { return false }
+        guard let code = CBError.Code(rawValue: ns.code) else { return false }
+        switch code {
+        case .connectionTimeout, .encryptionTimedOut, .peripheralDisconnected, .connectionFailed, .notConnected:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func recovery(after error: Error, state: CameraConnectionState, dropped: Bool,
                          pairing: Bool, attempts: Int) -> Recovery {
         guard !(error is CancellationError), !FujiBLEFlows.isStaleBond(error) else { return .stop }
-        if dropped, state == .ready { return .reconnect }
-        // Match FujiKit's three registration attempts, including the expected
-        // disconnect after confirming a secure pairing prompt.
-        if (pairing || state == .handshaking), attempts >= 3 { return .stop }
-        if dropped || FujiBLEFlows.shouldReconnect(after: error, pairingSeen: false) { return .retry }
-        if case FujiBLEError.timeout = error { return .retry }
-        return .stop
+        let pairingPending = FujiBLEFlows.isPairingPending(error)
+        let transient = isTransientLinkError(error) || pairingPending
+        guard transient else { return .stop }
+        if pairing {
+            // Match FujiKit's three registration attempts, including the expected
+            // disconnect after confirming a secure pairing prompt.
+            return attempts >= 3 ? .stop : .retry
+        }
+        // Pairing-pending errors can resolve once, but repeated ones mean the
+        // bond is gone; stop instead of retrying authentication forever.
+        if pairingPending, attempts >= 3 { return .stop }
+        // A saved camera keeps retrying transient failures indefinitely. Every
+        // failure submits a durable CoreBluetooth connection immediately; repeated
+        // failures use CoreBluetooth's start delay instead of a Swift sleep.
+        return .reconnect
+    }
+
+    enum RestoredLinkAction: Equatable { case discover, awaitingConnection, reconnect, cancel }
+
+    static func restorationAction(for state: CBPeripheralState, matchesPaired: Bool, active: Bool,
+                                  alreadyAdopted: Bool) -> RestoredLinkAction {
+        guard matchesPaired, active, !alreadyAdopted else { return .cancel }
+        switch state {
+        case .connected: return .discover
+        case .connecting: return .awaitingConnection
+        case .disconnected, .disconnecting: return .reconnect
+        @unknown default: return .reconnect
+        }
     }
 
     private func beginHandshake(_ p: CBPeripheral) {
@@ -352,12 +470,20 @@ final class GeotagCameraService: NSObject, ObservableObject {
                     link, name: PairedCameraStore.identityName, token: camera.token
                 )
                 guard let self, self.bridge === link, !Task.isCancelled else { return }
+                guard link.isLinkUp else {
+                    self.failed(FujiBLEError.disconnected("link dropped during registration"))
+                    return
+                }
                 if session.supportsGeotag {
                     let driver = FujifilmDriver(host: self, link: link)
                     self.driver = driver
                     await driver.configureInterval(for: session.variant)
                 }
-                guard self.bridge === link, link.isLinkUp, !Task.isCancelled else { return }
+                guard self.bridge === link, !Task.isCancelled else { return }
+                guard link.isLinkUp else {
+                    self.failed(FujiBLEError.disconnected("link dropped before registration completed"))
+                    return
+                }
                 self.didRegister(session, camera: camera)
                 let info = await FujiBLEFlows.identity(link)
                 guard self.bridge === link, !Task.isCancelled else { return }
@@ -392,10 +518,14 @@ final class GeotagCameraService: NSObject, ObservableObject {
             return
         }
         failedAttempts = 0
+        isAutoRecovering = false
+        isDiscovering = false
+        retry?.cancel()
+        retry = nil
         registration = session
         lastAcknowledgedGeotag = nil
         pendingLocationRequest = session.supportsGeotag
-        state = .ready
+        if state != .ready { state = .ready }
         geotagAvailable = session.supportsGeotag
         log("Registered (\(session.variant.rawValue)), GPS \(session.supportsGeotag ? "available" : "unavailable").")
         if newlyPaired { onPaired?() }
@@ -466,17 +596,38 @@ extension GeotagCameraService: CBCentralManagerDelegate {
                 central.stopScan()
                 failedAttempts = 0
                 connectionError = nil
+                var adoptedRestored = false
                 for p in restored {
-                    if isActive, p.identifier == pairedCamera?.identifier, peripheral == nil {
+                    let action = Self.restorationAction(
+                        for: p.state,
+                        matchesPaired: p.identifier == pairedCamera?.identifier,
+                        active: isActive,
+                        alreadyAdopted: adoptedRestored || peripheral != nil
+                    )
+                    switch action {
+                    case .discover:
+                        adoptedRestored = true
                         peripheral = p
                         p.delegate = self
-                        state = .connecting
-                    } else if p !== peripheral {
+                        discover(p)
+                    case .awaitingConnection:
+                        adoptedRestored = true
+                        peripheral = p
+                        p.delegate = self
+                        if state != .connecting { state = .connecting }
+                    case .reconnect:
+                        adoptedRestored = true
+                        connect(to: p)
+                    case .cancel:
                         central.cancelPeripheralConnection(p)
                     }
                 }
                 restored.removeAll()
-                if isScanningForPairing { startPairingScan() } else { connectPairedIfNeeded() }
+                if isScanningForPairing {
+                    startPairingScan()
+                } else if !adoptedRestored {
+                    connectPairedIfNeeded()
+                }
             case .unknown: break
             default:
                 resetLink("Bluetooth unavailable", disconnect: false)
@@ -523,6 +674,8 @@ extension GeotagCameraService: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         MainActor.assumeIsolated {
             guard owns(peripheral) else { central.cancelPeripheralConnection(peripheral); return }
+            activeConnectStartDelay = 0
+            didFallbackToImmediateConnect = false
             discover(peripheral)
         }
     }
@@ -532,7 +685,17 @@ extension GeotagCameraService: CBCentralManagerDelegate {
     ) {
         MainActor.assumeIsolated {
             guard owns(peripheral) else { return }
-            failed(error ?? FujiBLEError.disconnected("connect failed"), dropped: true)
+            let error = error ?? FujiBLEError.disconnected("connect failed")
+            if Self.shouldFallbackWithoutStartDelay(
+                error: error, startDelay: activeConnectStartDelay,
+                pairing: isPairing, fallbackUsed: didFallbackToImmediateConnect
+            ) {
+                didFallbackToImmediateConnect = true
+                log("Bluetooth: delayed connect rejected (CBErrorDomain 1); retrying immediately without start delay.")
+                connect(to: peripheral)
+                return
+            }
+            failed(error)
         }
     }
 
@@ -553,14 +716,15 @@ extension GeotagCameraService: CBPeripheralDelegate {
             resetLink("services changed", disconnect: false)
             self.peripheral = peripheral
             peripheral.delegate = self
-            state = .connecting
+            isAutoRecovering = !isPairing && isActive
+            if state != .connecting { state = .connecting }
             discover(peripheral)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         MainActor.assumeIsolated {
-            guard owns(peripheral), state == .handshaking, bridge == nil, pendingServices.isEmpty else { return }
+            guard owns(peripheral), isDiscovering, bridge == nil, pendingServices.isEmpty else { return }
             guard error == nil, let services = peripheral.services, !services.isEmpty else {
                 failed(error ?? FujiBLEError.unsupported("No camera services found."))
                 return
@@ -579,7 +743,10 @@ extension GeotagCameraService: CBPeripheralDelegate {
             for characteristic in service.characteristics ?? [] {
                 characteristics[FujiBLE.normalize(characteristic.uuid.uuidString)] = characteristic
             }
-            if pendingServices.isEmpty { beginHandshake(peripheral) }
+            if pendingServices.isEmpty {
+                isDiscovering = false
+                beginHandshake(peripheral)
+            }
         }
     }
 

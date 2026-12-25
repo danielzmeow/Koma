@@ -1,6 +1,12 @@
 import Foundation
 import FujiKit
 
+typealias WifiKeepAliveProbe = @Sendable (FujiWifiCamera) async -> Bool
+
+enum WifiKeepAlive {
+    nonisolated static let probe: WifiKeepAliveProbe = { await $0.keepAlive(idle: .zero) }
+}
+
 /// Lifetime of one gallery, including its optional joinOnce configuration.
 /// FujiKit owns AP negotiation, DHCP checks, read-only PTP/IP and wire retries.
 @MainActor
@@ -18,12 +24,20 @@ final class CameraWifiSession {
 
     let id = UUID()
     private let network: Network
+    private let keepAliveInterval: Duration
+    private let keepAliveProbe: WifiKeepAliveProbe
     private var joinedSSID: String?
     private(set) var camera: FujiWifiCamera?
     private var keepAlive: Task<Void, Never>?
 
-    init(network: Network) {
+    init(
+        network: Network,
+        keepAliveInterval: Duration = .seconds(4),
+        keepAliveProbe: @escaping WifiKeepAliveProbe = WifiKeepAlive.probe
+    ) {
         self.network = network
+        self.keepAliveInterval = keepAliveInterval
+        self.keepAliveProbe = keepAliveProbe
     }
 
     func open(
@@ -55,20 +69,51 @@ final class CameraWifiSession {
         return try await camera.connect()
     }
 
-    func startKeepAlive() {
+    /// Polls the camera when this session is quiet. A false result only counts as a miss when no
+    /// local work is in flight, because FujiKit also returns false when the wire is busy. Two
+    /// consecutive quiet misses mean the camera left Wi-Fi; onRemoteExit is called on the actor
+    /// and this task returns immediately so close() never waits on the task that reported the exit.
+    func startKeepAlive(
+        isBusy: @escaping @MainActor () -> Bool = { false },
+        onRemoteExit: @escaping @MainActor () -> Void = {}
+    ) {
         guard let camera, keepAlive == nil else { return }
-        keepAlive = Task {
+        let interval = keepAliveInterval
+        let probe = keepAliveProbe
+        let missesBeforeExit = 2
+        keepAlive = Task { @MainActor [weak self] in
+            var consecutiveMisses = 0
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(4)) } catch { return }
-                await camera.keepAlive()
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard !Task.isCancelled, let self, self.camera === camera else { return }
+                if isBusy() {
+                    consecutiveMisses = 0
+                    continue
+                }
+                let alive = await probe(camera)
+                guard !Task.isCancelled, self.camera === camera else { return }
+                if isBusy() {
+                    consecutiveMisses = 0
+                    continue
+                }
+                if alive {
+                    consecutiveMisses = 0
+                } else {
+                    consecutiveMisses += 1
+                    if consecutiveMisses >= missesBeforeExit {
+                        onRemoteExit()
+                        return
+                    }
+                }
             }
         }
     }
 
     func close() async {
+        let keepAlive = keepAlive
+        self.keepAlive = nil
         keepAlive?.cancel()
         await keepAlive?.value
-        keepAlive = nil
         await camera?.close()
         camera = nil
         if let joinedSSID {

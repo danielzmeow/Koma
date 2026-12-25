@@ -24,6 +24,66 @@ import AppKit
 #endif
 import UniformTypeIdentifiers
 
+#if os(iOS)
+typealias WifiBackgroundExpiration = @MainActor @Sendable () -> Void
+
+@MainActor
+struct WifiIdleTimer {
+    let isDisabled: @MainActor () -> Bool
+    let setDisabled: @MainActor (Bool) -> Void
+
+    static var live: WifiIdleTimer {
+        WifiIdleTimer(
+            isDisabled: { UIApplication.shared.isIdleTimerDisabled },
+            setDisabled: { UIApplication.shared.isIdleTimerDisabled = $0 }
+        )
+    }
+}
+
+@MainActor
+struct WifiBackgroundTask {
+    let begin: @MainActor (@escaping WifiBackgroundExpiration) -> AnyHashable
+    let end: @MainActor (AnyHashable) -> Void
+
+    static var live: WifiBackgroundTask {
+        WifiBackgroundTask(
+            begin: { expiration in
+                let id = UIApplication.shared.beginBackgroundTask(withName: "Koma WiFi Import") {
+                    expiration()
+                }
+                return AnyHashable(id)
+            },
+            end: { token in
+                guard let id = token.base as? UIBackgroundTaskIdentifier, id != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        )
+    }
+}
+
+@MainActor
+private final class WifiBackgroundTaskHandle {
+    private var token: AnyHashable?
+    private var ended = false
+
+    func setToken(_ token: AnyHashable, scheduler: WifiBackgroundTask) {
+        guard !ended else {
+            scheduler.end(token)
+            return
+        }
+        self.token = token
+    }
+
+    func finish(scheduler: WifiBackgroundTask) {
+        guard !ended else { return }
+        ended = true
+        guard let token else { return }
+        self.token = nil
+        scheduler.end(token)
+    }
+}
+#endif
+
 enum TransferRouteOption: String, CaseIterable, Identifiable {
     #if os(iOS)
     case wifi = "Wi-Fi"
@@ -206,6 +266,12 @@ final class PhotoTransferService: ObservableObject {
     // Active transport handles
     #if os(iOS)
     private let network: CameraWifiSession.Network
+    private let idleTimer: WifiIdleTimer
+    private let backgroundTask: WifiBackgroundTask
+    private let wifiKeepAliveInterval: Duration
+    private let wifiKeepAliveProbe: WifiKeepAliveProbe
+    private var savedIdleTimerDisabled: Bool?
+    private var wifiBackgroundTask: WifiBackgroundTaskHandle?
     private var wifi: CameraWifiSession?
     #endif
     private var activeUSBSource: ImageCaptureFileSource?
@@ -216,8 +282,18 @@ final class PhotoTransferService: ObservableObject {
     private var thumbnailTask: Task<Void, Never>?
 
     #if os(iOS)
-    init(network: CameraWifiSession.Network = .init()) {
+    init(
+        network: CameraWifiSession.Network = .init(),
+        idleTimer: WifiIdleTimer? = nil,
+        backgroundTask: WifiBackgroundTask? = nil,
+        wifiKeepAliveInterval: Duration = .seconds(4),
+        wifiKeepAliveProbe: @escaping WifiKeepAliveProbe = WifiKeepAlive.probe
+    ) {
         self.network = network
+        self.idleTimer = idleTimer ?? .live
+        self.backgroundTask = backgroundTask ?? .live
+        self.wifiKeepAliveInterval = wifiKeepAliveInterval
+        self.wifiKeepAliveProbe = wifiKeepAliveProbe
         reloadLibrary()
     }
     #else
@@ -233,7 +309,12 @@ final class PhotoTransferService: ObservableObject {
         guard !isImporting else { return }
         disconnectCamera()
         lastError = nil
-        let session = CameraWifiSession(network: network)
+        holdScreenAwake()
+        let session = CameraWifiSession(
+            network: network,
+            keepAliveInterval: wifiKeepAliveInterval,
+            keepAliveProbe: wifiKeepAliveProbe
+        )
         wifi = session
         let sessionID = session.id
         switch access {
@@ -288,7 +369,10 @@ final class PhotoTransferService: ObservableObject {
                 let items = try await camera.list(hint: ListHint(since: nil, last: self.lastCountLimit))
                 try Task.checkCancellation()
                 self.showGallery(items, name: gallery.cameraName ?? "FUJIFILM")
-                session.startKeepAlive()
+                session.startKeepAlive(
+                    isBusy: { [weak self] in self?.isWifiSessionBusy ?? true },
+                    onRemoteExit: { [weak self] in self?.wifiSessionDidExit(sessionID) }
+                )
             } catch {
                 guard self.wifi === session else { return }
                 self.connectionFailed(error)
@@ -323,6 +407,56 @@ final class PhotoTransferService: ObservableObject {
             }
         }
     }
+
+    #if os(iOS)
+    private var isWifiSessionBusy: Bool {
+        (isImporting && importRoute == .wifi)
+            || thumbnailTask != nil
+            || !thumbnailQueue.isEmpty
+            || !queuedThumbIDs.isEmpty
+    }
+
+    private func wifiSessionDidExit(_ sessionID: UUID) {
+        guard let wifi, wifi.id == sessionID else { return }
+        log("Camera left Wi-Fi")
+        disconnectCamera()
+    }
+
+    private func holdScreenAwake() {
+        guard savedIdleTimerDisabled == nil else { return }
+        let previous = idleTimer.isDisabled()
+        savedIdleTimerDisabled = previous
+        if !previous { idleTimer.setDisabled(true) }
+    }
+
+    private func restoreScreenAwake() {
+        guard let previous = savedIdleTimerDisabled else { return }
+        savedIdleTimerDisabled = nil
+        idleTimer.setDisabled(previous)
+    }
+
+    @discardableResult
+    private func beginWifiImportBackgroundTask() -> Bool {
+        guard !Task.isCancelled, wifi != nil else { return false }
+        guard wifiBackgroundTask == nil else { return false }
+        let handle = WifiBackgroundTaskHandle()
+        wifiBackgroundTask = handle
+        let token = backgroundTask.begin { [weak self, weak handle] in
+            guard let self, let handle, self.wifiBackgroundTask === handle else { return }
+            handle.finish(scheduler: self.backgroundTask)
+            self.wifiBackgroundTask = nil
+            self.activeTask?.cancel()
+        }
+        handle.setToken(token, scheduler: backgroundTask)
+        return true
+    }
+
+    private func endWifiImportBackgroundTask() {
+        guard let handle = wifiBackgroundTask else { return }
+        wifiBackgroundTask = nil
+        handle.finish(scheduler: backgroundTask)
+    }
+    #endif
 
     private var listing = false
 
@@ -385,14 +519,22 @@ final class PhotoTransferService: ObservableObject {
                     if self.currentCameraSource === source { self.queuedThumbIDs.remove(item.id) }
                 }
                 if self.thumbnails[item.id] != nil { continue }
-                if let data = try? await source.thumbnail(for: item), !data.isEmpty, !Task.isCancelled {
-                    let image = await Task.detached(priority: .utility) { KomaImage(data: data) }.value
-                    if !Task.isCancelled {
-                        self.thumbnails[item.id] = data
-                        if let image {
-                            self.thumbnailImages[item.id] = image
+                do {
+                    if let data = try await source.thumbnail(for: item), !data.isEmpty, !Task.isCancelled {
+                        let image = await Task.detached(priority: .utility) { KomaImage(data: data) }.value
+                        if !Task.isCancelled {
+                            self.thumbnails[item.id] = data
+                            if let image {
+                                self.thumbnailImages[item.id] = image
+                            }
                         }
                     }
+                } catch let error as ImportError where source.route == .wifi && error.isLinkFailure {
+                    guard !Task.isCancelled, self.currentCameraSource === source else { break }
+                    self.disconnectCamera()
+                    break
+                } catch {
+                    // On Wi-Fi, only a lost link ends the gallery; other thumbnail failures leave the rest queued.
                 }
             }
         }
@@ -468,13 +610,19 @@ final class PhotoTransferService: ObservableObject {
 
         activeTask = Task { [weak self] in
             guard let self else { return }
-            await self.finishInFlightThumbnail()
+            #if os(iOS)
+            let holdsBackgroundTask = source.route == .wifi && self.beginWifiImportBackgroundTask()
+            #endif
             defer {
+                #if os(iOS)
+                if holdsBackgroundTask { self.endWifiImportBackgroundTask() }
+                #endif
                 self.importRoute = nil
                 self.isImporting = false
                 self.currentFileLabel = nil
                 self.pumpThumbnailQueueIfNeeded()
             }
+            await self.finishInFlightThumbnail()
             await self.runImporter(source: source, options: opts)
         }
     }
@@ -508,15 +656,23 @@ final class PhotoTransferService: ObservableObject {
 
         activeTask = Task { [weak self] in
             guard let self else { return }
+            #if os(iOS)
+            let holdsBackgroundTask = source.route == .wifi && self.beginWifiImportBackgroundTask()
+            #endif
+            defer {
+                #if os(iOS)
+                if holdsBackgroundTask { self.endWifiImportBackgroundTask() }
+                #endif
+                self.importRoute = nil
+                self.isImporting = false
+                self.currentFileLabel = nil
+                self.pumpThumbnailQueueIfNeeded()
+            }
             await self.finishInFlightThumbnail()
             let subset = SelectedItemsPhotoSource(wrapping: source, items: items, cachedThumbnails: self.thumbnails)
             let scoped = folder?.startAccessingSecurityScopedResource() == true
             defer {
                 if scoped { folder?.stopAccessingSecurityScopedResource() }
-                self.importRoute = nil
-                self.isImporting = false
-                self.currentFileLabel = nil
-                self.pumpThumbnailQueueIfNeeded()
             }
 
             let failed = await self.runImporter(source: subset, options: opts, retryUnderlying: source, folder: folder)
@@ -720,7 +876,7 @@ final class PhotoTransferService: ObservableObject {
 
     #if os(iOS)
     func disconnectWifi() {
-        if wifi != nil { disconnectCamera() }
+        if wifi != nil || savedIdleTimerDisabled != nil { disconnectCamera() }
     }
     #endif
 
@@ -734,6 +890,8 @@ final class PhotoTransferService: ObservableObject {
         clearThumbnailQueue()
 
         #if os(iOS)
+        endWifiImportBackgroundTask()
+        restoreScreenAwake()
         if let wifi {
             // A late join/rejoin must finish before leave, and leave must finish
             // before any later join, even for an immediate retry of the same SSID.
