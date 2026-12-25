@@ -438,27 +438,43 @@ struct MacEmulsionFilterChip: View {
     }
 }
 
-struct MacStatusLED: View {
-    let tint: Color
-    let label: String
-    var isBusy: Bool = false
+enum MacModeTagTone {
+    case neutral
+    case studio
+    case reader
+    case ink
+}
+
+struct MacModeTag: View {
+    let text: String
+    var tone: MacModeTagTone = .neutral
 
     var body: some View {
-        HStack(spacing: 7) {
-            if isBusy {
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(tint)
-                    .frame(width: 10, height: 10)
-            } else {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 7, height: 7)
-            }
-            Text(label)
-                .font(KomaMacFont.mono(11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        Text(text)
+            .font(KomaMacFont.mono(9.5, bold: true))
+            .tracking(0.4)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .lineLimit(1)
+    }
+
+    private var foreground: Color {
+        switch tone {
+        case .neutral: return .secondary
+        case .studio: return Color.komaActive
+        case .reader: return Color.komaWaiting
+        case .ink: return Color.komaPrimaryButtonFg
+        }
+    }
+
+    private var background: Color {
+        switch tone {
+        case .neutral: return Color.komaMacWell
+        case .studio: return Color.komaActive.opacity(0.12)
+        case .reader: return Color.komaWaiting.opacity(0.13)
+        case .ink: return Color.komaPrimaryButtonBg
         }
     }
 }

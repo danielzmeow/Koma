@@ -21,7 +21,7 @@ enum MacSidebarItem: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
-        case .transfer: String(localized: "Transfer")
+        case .transfer: String(localized: "Library")
         case .recipes: String(localized: "Recipes")
         case .rawLab: String(localized: "RAW Lab")
         case .filmStats: String(localized: "Film Stats")
@@ -38,20 +38,55 @@ enum MacSidebarItem: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+enum MacUSBModeSwitchTarget: Identifiable {
+    case cardReader
+    case rawConv
+
+    var id: String {
+        switch self {
+        case .cardReader: return "cardReader"
+        case .rawConv: return "rawConv"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class MacAppCommandsState {
     var selectedItem: MacSidebarItem = .transfer
     var isInspectorPresented = true
+    var isRecipeInspectorPresented = true
 
     var pendingConnectUSB = false
     var pendingImportFolder = false
     var pendingImportPhotos = false
     var pendingNewRecipe = false
     var pendingRawLabURL: URL? = nil
+    var pendingModeSwitch: MacUSBModeSwitchTarget? = nil
 
     @ObservationIgnored
     let exportSelectedSignal = PassthroughSubject<Void, Never>()
+
+    var supportsInspector: Bool {
+        selectedItem == .transfer || selectedItem == .recipes
+    }
+
+    var activeInspectorPresented: Bool {
+        get {
+            switch selectedItem {
+            case .transfer: return isInspectorPresented
+            case .recipes: return isRecipeInspectorPresented
+            default: return false
+            }
+        }
+        set {
+            switch selectedItem {
+            case .transfer: isInspectorPresented = newValue
+            case .recipes: isRecipeInspectorPresented = newValue
+            default: break
+            }
+        }
+    }
 }
 
 @main
@@ -97,13 +132,13 @@ struct KomaMacApp: App {
 
                 Divider()
 
-                Button("Import from Camera or Card…") {
+                Button("Import from USB-C Camera…") {
                     commands.selectedItem = .transfer
                     commands.pendingConnectUSB = true
                 }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
 
-                Button("Import Folder…") {
+                Button("Import Folder or SD Card…") {
                     commands.selectedItem = .transfer
                     commands.pendingImportFolder = true
                 }
@@ -137,7 +172,7 @@ struct KomaMacApp: App {
             }
 
             CommandGroup(after: .sidebar) {
-                Button("Transfer") {
+                Button("Library") {
                     commands.selectedItem = .transfer
                 }
                 .keyboardShortcut("1", modifiers: .command)
@@ -159,11 +194,11 @@ struct KomaMacApp: App {
 
                 Divider()
 
-                Button(commands.isInspectorPresented ? "Hide Inspector" : "Show Inspector") {
-                    commands.isInspectorPresented.toggle()
+                Button(commands.activeInspectorPresented ? "Hide Inspector" : "Show Inspector") {
+                    commands.activeInspectorPresented.toggle()
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(commands.selectedItem != .transfer)
+                .disabled(!commands.supportsInspector)
             }
         }
 

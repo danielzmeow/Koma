@@ -2,9 +2,9 @@
 //  MacRootView.swift
 //  KomaMac
 //
-//  Native macOS NavigationSplitView shell uniting Transfer, Recipes, RAW Lab,
-//  and Film Stats with a trailing PhotoInspectorContent pane and crisp keyboard
-//  and drag-and-drop workflows.
+//  Native macOS NavigationSplitView shell uniting Library, Recipes, RAW Lab,
+//  and Film Stats with a dot-free dual USB mode switcher (Card Reader vs
+//  RAW Conv.), unified Import popover, and native desktop keyboard workflows.
 //
 
 import AppKit
@@ -15,7 +15,26 @@ import UniformTypeIdentifiers
 struct MacRootView: View {
     @ObservedObject var transfer: PhotoTransferService
     @ObservedObject var studio: CameraStudioService
-    var commands: MacAppCommandsState
+    @Bindable var commands: MacAppCommandsState
+
+    private var isCardReaderConnected: Bool { transfer.wifiPhase.isConnected }
+    private var isCardReaderBusy: Bool { transfer.wifiPhase.isBusy }
+    private var isStudioConnected: Bool { studio.isUSBConnected || studio.rawConvCameraInfo != nil }
+    private var isStudioBusy: Bool { studio.isConnectingUSB || studio.isConnectingRawConv }
+
+    private var activeCameraTitle: String {
+        if case .connected(let name, _) = transfer.wifiPhase {
+            return PhotoFormatting.displayCameraName(name) ?? name
+        }
+        if let label = studio.usbCameraDisplayLabel {
+            return PhotoFormatting.displayCameraName(label) ?? label
+        }
+        if let info = studio.rawConvCameraInfo {
+            let model = PhotoFormatting.displayCameraName(info.model) ?? info.model
+            return info.firmware.isEmpty ? model : "\(model) · fw \(info.firmware)"
+        }
+        return String(localized: "Camera")
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -24,11 +43,25 @@ struct MacRootView: View {
             ZStack {
                 switch commands.selectedItem {
                 case .transfer:
-                    MacTransferView(transfer: transfer, studio: studio, commands: commands)
+                    MacLibraryView(
+                        transfer: transfer,
+                        studio: studio,
+                        commands: commands,
+                        onRequestCardReader: requestCardReaderConnect
+                    )
                 case .recipes:
-                    MacRecipesView(studio: studio, commands: commands)
+                    MacRecipesView(
+                        studio: studio,
+                        commands: commands,
+                        onRequestStudioConnect: requestStudioConnect
+                    )
                 case .rawLab:
-                    MacRawLabView(studio: studio, transfer: transfer, commands: commands)
+                    MacRawLabView(
+                        studio: studio,
+                        transfer: transfer,
+                        commands: commands,
+                        onRequestStudioConnect: requestStudioConnect
+                    )
                 case .filmStats:
                     MacFilmStatsView(studio: studio, transfer: transfer)
                 }
@@ -39,6 +72,32 @@ struct MacRootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .background(Color.komaMacCanvas)
+        .alert(
+            item: $commands.pendingModeSwitch
+        ) { target in
+            switch target {
+            case .cardReader:
+                Alert(
+                    title: Text("Switch to USB CARD READER?"),
+                    message: Text("Your \(activeCameraTitle) is currently connected in USB RAW CONV. mode for Studio. Switch the camera's USB mode to USB CARD READER, then continue."),
+                    primaryButton: .default(Text("Disconnect & Connect")) {
+                        commands.selectedItem = .transfer
+                        transfer.selectedRoute = .usb
+                        transfer.connectUSB()
+                    },
+                    secondaryButton: .cancel()
+                )
+            case .rawConv:
+                Alert(
+                    title: Text("Switch to USB RAW CONV.?"),
+                    message: Text("Your \(activeCameraTitle) is currently connected in USB CARD READER mode. Switch the camera's USB mode to USB RAW CONV., then continue."),
+                    primaryButton: .default(Text("Disconnect & Connect")) {
+                        studio.connectUSBRecipes()
+                    },
+                    secondaryButton: .cancel()
+                )
+            }
+        }
     }
 
     // MARK: - Sidebar
@@ -57,64 +116,9 @@ struct MacRootView: View {
                 sidebarRow(.rawLab)
                 sidebarRow(.filmStats)
             }
-
-            Section("Sources") {
-                let isConnectingUSB = transfer.wifiPhase.isBusy || studio.isConnectingUSB || studio.isConnectingRawConv
-                if isConnectingUSB {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(Color.komaWaiting)
-                            .frame(width: 17, height: 17)
-                        Text("Connecting USB-C…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Button("Cancel") {
-                            cancelActiveUSBConnection()
-                        }
-                        .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
-                    }
-                } else {
-                    sidebarSourceRow(
-                        title: String(localized: "USB-C Camera"),
-                        icon: .usbCamera,
-                        isLive: transfer.wifiPhase.isConnected || studio.isUSBConnected || studio.rawConvCameraInfo != nil
-                    ) {
-                        commands.selectedItem = .transfer
-                        commands.pendingConnectUSB = true
-                    }
-                    .disabled(transfer.isImporting)
-                }
-
-                sidebarSourceRow(
-                    title: String(localized: "SD Card / Folder…"),
-                    icon: .sdCard,
-                    isLive: false
-                ) {
-                    commands.selectedItem = .transfer
-                    commands.pendingImportFolder = true
-                }
-                .disabled(transfer.isImporting || transfer.wifiPhase.isBusy)
-
-                sidebarSourceRow(
-                    title: String(localized: "Photos Library"),
-                    icon: .photosLibrary,
-                    isLive: false
-                ) {
-                    commands.selectedItem = .transfer
-                    commands.pendingImportPhotos = true
-                }
-                .disabled(transfer.isImporting)
-            }
         }
         .listStyle(.sidebar)
-        .animation(KomaMacMotion.panel, value: transfer.wifiPhase.isBusy)
-        .animation(KomaMacMotion.panel, value: studio.isConnectingUSB)
-        .animation(KomaMacMotion.panel, value: studio.isConnectingRawConv)
-        .animation(KomaMacMotion.panel, value: transfer.isImporting)
-        .navigationSplitViewColumnWidth(min: 204, ideal: 228, max: 264)
+        .navigationSplitViewColumnWidth(min: 208, ideal: 228, max: 264)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             sidebarFooter
         }
@@ -137,37 +141,181 @@ struct MacRootView: View {
 
     private func iconKind(for item: MacSidebarItem) -> KomaMacIconKind {
         switch item {
-        case .transfer: .transfer
+        case .transfer: .photosLibrary
         case .recipes: .recipes
         case .rawLab: .rawLab
         case .filmStats: .filmStats
         }
     }
 
-    private func sidebarSourceRow(
+    // MARK: - Dot-Free Dual USB Mode Switcher
+
+    private var sidebarFooter: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Divider().overlay(Color.komaHairline)
+            if transfer.isImporting {
+                CameraImportProgress(transfer: transfer, embedded: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+            } else {
+                usbModeSwitcher
+                    .padding(10)
+            }
+        }
+        .animation(KomaMacMotion.panel, value: transfer.isImporting)
+        .animation(KomaMacMotion.panel, value: isCardReaderConnected)
+        .animation(KomaMacMotion.panel, value: isCardReaderBusy)
+        .animation(KomaMacMotion.panel, value: isStudioConnected)
+        .animation(KomaMacMotion.panel, value: isStudioBusy)
+    }
+
+    private var usbModeSwitcher: some View {
+        let isAnyConnected = isCardReaderConnected || isStudioConnected
+        let isAnyBusy = isCardReaderBusy || isStudioBusy
+        let headerTitle: String = {
+            if isAnyBusy { return String(localized: "Connecting…") }
+            if isAnyConnected { return activeCameraTitle }
+            return String(localized: "No Camera")
+        }()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(headerTitle)
+                    .font(KomaMacFont.slotTitle)
+                    .foregroundStyle(isAnyConnected || isAnyBusy ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                if isAnyBusy {
+                    Button("Cancel", action: cancelActiveUSBConnection)
+                        .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
+                } else if isAnyConnected {
+                    Button("Eject", action: disconnectActiveUSB)
+                        .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
+                        .disabled(transfer.isImporting || studio.isUSBBusy)
+                } else {
+                    Text("USB-C")
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 28)
+                        .background(Color.komaMacWell, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+            }
+            .frame(minHeight: 28)
+            .padding(.horizontal, 2)
+
+            HStack(spacing: 6) {
+                usbModeButton(
+                    title: String(localized: "Card Reader"),
+                    subtitle: isCardReaderBusy
+                        ? String(localized: "Waiting…")
+                        : (isCardReaderConnected
+                           ? String(localized: "\(transfer.remoteFrames.count) frames")
+                           : String(localized: "Import photos")),
+                    isActive: isCardReaderConnected,
+                    isWaiting: isCardReaderBusy,
+                    isDisabled: isCardReaderBusy || isStudioBusy || transfer.isImporting || studio.isUSBBusy
+                ) {
+                    requestCardReaderConnect()
+                }
+
+                usbModeButton(
+                    title: String(localized: "RAW Conv."),
+                    subtitle: isStudioBusy
+                        ? String(localized: "Waiting…")
+                        : (isStudioConnected
+                           ? String(localized: "Studio ready")
+                           : String(localized: "Recipes / RAW")),
+                    isActive: isStudioConnected,
+                    isWaiting: isStudioBusy,
+                    isDisabled: isCardReaderBusy || isStudioBusy || transfer.isImporting || studio.isUSBBusy
+                ) {
+                    requestStudioConnect()
+                }
+            }
+        }
+    }
+
+    private func usbModeButton(
         title: String,
-        icon: KomaMacIconKind,
-        isLive: Bool,
+        subtitle: String,
+        isActive: Bool,
+        isWaiting: Bool,
+        isDisabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 9) {
-                KomaMacIcon(kind: icon, isSelected: isLive, size: 16)
-                    .foregroundStyle(isLive ? Color.primary : Color.secondary)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isActive ? Color.komaPrimaryButtonFg : Color.primary)
                     .lineLimit(1)
-                Spacer(minLength: 4)
-                if isLive {
-                    Circle()
-                        .fill(Color.komaActive)
-                        .frame(width: 6, height: 6)
-                }
+                Text(subtitle)
+                    .font(KomaMacFont.mono(9))
+                    .foregroundStyle(
+                        isActive
+                            ? Color.komaPrimaryButtonFg.opacity(0.75)
+                            : (isWaiting ? Color.komaWaiting : Color.secondary)
+                    )
+                    .lineLimit(1)
             }
-            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(
+                isActive
+                    ? Color.komaPrimaryButtonBg
+                    : (isWaiting ? Color.komaWaiting.opacity(0.12) : Color.komaMacPaper),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isActive
+                            ? Color.clear
+                            : (isWaiting ? Color.komaWaiting : Color.komaHairline),
+                        lineWidth: 1
+                    )
+            }
         }
         .buttonStyle(.plain)
+        .opacity(isDisabled && !isActive && !isWaiting ? 0.5 : 1)
+        .disabled(isDisabled)
+    }
+
+    // MARK: - Unified USB Mode Transitions
+
+    private func requestCardReaderConnect() {
+        guard !transfer.isImporting, !isCardReaderBusy, !isStudioBusy else { return }
+        if isCardReaderConnected {
+            commands.selectedItem = .transfer
+            return
+        }
+        if isStudioConnected {
+            commands.pendingModeSwitch = .cardReader
+            return
+        }
+        commands.selectedItem = .transfer
+        transfer.selectedRoute = .usb
+        transfer.connectUSB()
+    }
+
+    private func requestStudioConnect() {
+        guard !transfer.isImporting, !isCardReaderBusy, !isStudioBusy, !studio.isUSBBusy else { return }
+        if isStudioConnected {
+            if commands.selectedItem == .transfer || commands.selectedItem == .filmStats {
+                commands.selectedItem = .recipes
+            }
+            return
+        }
+        if isCardReaderConnected {
+            commands.pendingModeSwitch = .rawConv
+            return
+        }
+        studio.connectUSBRecipes()
     }
 
     private func cancelActiveUSBConnection() {
@@ -182,66 +330,31 @@ struct MacRootView: View {
         }
     }
 
-    private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Divider().overlay(Color.komaHairline)
-            if transfer.isImporting {
-                CameraImportProgress(transfer: transfer, embedded: true)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-            } else {
-                let status = hardwareStatus
-                HStack(spacing: 8) {
-                    MacStatusLED(tint: status.tint, label: status.label, isBusy: status.isBusy)
-                    Spacer(minLength: 4)
-                    if status.isBusy && (transfer.wifiPhase.isBusy || studio.isConnectingUSB || studio.isConnectingRawConv) {
-                        Button("Cancel") {
-                            cancelActiveUSBConnection()
-                        }
-                        .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
-                        .transition(.opacity)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-            }
+    private func disconnectActiveUSB() {
+        if isCardReaderConnected {
+            transfer.disconnectCamera()
         }
-    }
-
-    private var hardwareStatus: (tint: Color, label: String, isBusy: Bool) {
-        if case .connected(let name, _) = transfer.wifiPhase {
-            let model = PhotoFormatting.displayCameraName(name) ?? name
-            return (.komaActive, model, false)
+        if isStudioConnected {
+            Task { await studio.disconnectUSBRecipes() }
         }
-        if transfer.wifiPhase.isBusy {
-            return (.komaWaiting, String(localized: "Connecting USB-C…"), true)
-        }
-        if studio.isUSBConnected {
-            return (.komaActive, studio.usbCameraDisplayLabel ?? String(localized: "Camera Linked"), false)
-        }
-        if let info = studio.rawConvCameraInfo {
-            let label = info.firmware.isEmpty ? info.model : "\(info.model) · fw \(info.firmware)"
-            return (.komaActive, label, false)
-        }
-        if studio.isConnectingRawConv || studio.isConnectingUSB {
-            return (.komaWaiting, String(localized: "Linking USB-C…"), true)
-        }
-        return (.secondary, String(localized: "No Camera Connected"), false)
     }
 }
 
-// MARK: - Transfer & Library Workspace
+// MARK: - Library Workspace (with Unified Import Popover & Card Reader Drawer)
 
-private struct MacTransferView: View {
+private struct MacLibraryView: View {
     @ObservedObject var transfer: PhotoTransferService
     @ObservedObject var studio: CameraStudioService
     @Bindable var commands: MacAppCommandsState
+    let onRequestCardReader: () -> Void
 
+    @State private var showingImportPopover = false
     @State private var showingFolderPicker = false
     @State private var showingExportPicker = false
     @State private var exportTargets: [LocalFrame] = []
     @State private var selectedFilmFilter: String? = nil
     @State private var inspectedFrameID: String? = nil
+    @State private var selectionAnchorID: String? = nil
     @State private var lightboxFrame: LocalFrame? = nil
     @State private var photosToDelete: [ImportedPhoto] = []
     @State private var confirmingDeletion = false
@@ -289,6 +402,13 @@ private struct MacTransferView: View {
             buckets[day, default: []].append(frame)
         }
         return order.map { DayFrameSection(day: $0, frames: buckets[$0] ?? []) }
+    }
+
+    private var importFilterSummary: String {
+        let raw = transfer.includeRAW ? String(localized: "RAW on") : String(localized: "RAW off")
+        let mov = transfer.includeMovies ? String(localized: "Movies on") : String(localized: "Movies off")
+        let limit = transfer.lastCountLimit.map { String(localized: "Last \($0)") } ?? String(localized: "All")
+        return "\(raw) · \(mov) · \(limit)"
     }
 
     var body: some View {
@@ -343,7 +463,7 @@ private struct MacTransferView: View {
             }
         }
         .animation(KomaMacMotion.panel, value: selectedFrames.isEmpty)
-        .navigationTitle("Transfer")
+        .navigationTitle("Library")
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar { toolbarContent }
         .inspector(isPresented: $commands.isInspectorPresented) {
@@ -400,7 +520,7 @@ private struct MacTransferView: View {
             Text("This removes the selected files from Koma's library.")
         }
         .alert(
-            "Transfer",
+            "Library",
             isPresented: Binding(
                 get: { transfer.lastError != nil },
                 set: { if !$0 { transfer.lastError = nil } }
@@ -434,20 +554,20 @@ private struct MacTransferView: View {
             if let current = inspectedFrameID, !valid.contains(current) {
                 inspectedFrameID = transfer.selectedLocalIDs.first
             }
+            if let anchor = selectionAnchorID, !valid.contains(anchor) {
+                selectionAnchorID = transfer.selectedLocalIDs.first
+            }
         }
     }
 
     private func consumePendingTransferCommands() {
         if commands.pendingConnectUSB {
             commands.pendingConnectUSB = false
-            if canStartImport {
-                transfer.selectedRoute = .usb
-                transfer.connectUSB()
-            }
+            onRequestCardReader()
         }
         if commands.pendingImportFolder {
             commands.pendingImportFolder = false
-            if canStartImport {
+            if !transfer.isImporting {
                 showingFolderPicker = true
             }
         }
@@ -496,45 +616,37 @@ private struct MacTransferView: View {
         .animation(KomaMacMotion.tabSwitch, value: inspectedFrame?.id)
     }
 
-    // MARK: - Toolbar
+    // MARK: - Clean Toolbar (Single Import ▾ Popover + Reload + Inspector)
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
-                transfer.selectedRoute = .photos
-                transfer.importFromPhotosLibrary()
+                showingImportPopover.toggle()
             } label: {
-                Label("Read Photos", systemImage: "photo.on.rectangle.angled")
+                Label("Import", systemImage: "square.and.arrow.down")
             }
-            .help("Scan Fujifilm photos and Koma album from Photos Library (⇧⌘P)")
-            .disabled(!canStartImport)
-
-            if phase.isBusy {
-                Button {
-                    transfer.cancelActiveOperation()
-                } label: {
-                    Label("Cancel USB-C", systemImage: "xmark.circle")
-                }
-                .help("Cancel USB-C connection attempt")
-            } else {
-                Button {
-                    transfer.selectedRoute = .usb
-                    transfer.connectUSB()
-                } label: {
-                    Label("Import Camera / Card", systemImage: "cable.connector")
-                }
-                .help("Connect a Fujifilm camera in USB CARD READER mode (⇧⌘I)")
-                .disabled(!canStartImport)
+            .help("Import from USB-C Camera, SD Card / Folder, or Photos Library")
+            .disabled(transfer.isImporting)
+            .popover(isPresented: $showingImportPopover, arrowEdge: .bottom) {
+                MacImportPopover(
+                    transfer: transfer,
+                    canConnectUSB: !phase.isBusy && !transfer.isImporting,
+                    onConnectUSB: {
+                        showingImportPopover = false
+                        onRequestCardReader()
+                    },
+                    onImportFolder: {
+                        showingImportPopover = false
+                        showingFolderPicker = true
+                    },
+                    onImportPhotos: {
+                        showingImportPopover = false
+                        transfer.selectedRoute = .photos
+                        transfer.importFromPhotosLibrary()
+                    }
+                )
             }
-
-            Button {
-                showingFolderPicker = true
-            } label: {
-                Label("Import Folder", systemImage: "folder")
-            }
-            .help("Choose a mounted SD card or folder of Fujifilm files (⇧⌘O)")
-            .disabled(!canStartImport)
 
             Button {
                 transfer.reloadLibrary()
@@ -543,25 +655,6 @@ private struct MacTransferView: View {
             }
             .help("Reload Koma Library (⌘R)")
             .disabled(transfer.isLoadingLibrary)
-
-            if !selectedFrames.isEmpty {
-                Button {
-                    exportTargets = selectedFrames
-                    showingExportPicker = true
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                }
-                .help("Export selected frames including paired RAW files (⇧⌘E)")
-                .disabled(transfer.isSavingLocal)
-
-                Button(role: .destructive) {
-                    confirmDeletion(of: selectedFrames)
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-                .help("Delete selected frames from Koma")
-                .disabled(transfer.isSavingLocal)
-            }
         }
 
         ToolbarItem(placement: .primaryAction) {
@@ -570,11 +663,11 @@ private struct MacTransferView: View {
             } label: {
                 Label("Inspector", systemImage: "sidebar.trailing")
             }
-            .help("Toggle Inspector (⌘⌥I)")
+            .help("Toggle Inspector (⌥⌘I)")
         }
     }
 
-    // MARK: - Import Status & Sources
+    // MARK: - Import Status & Camera Drawer
 
     private var importStatusCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -602,17 +695,14 @@ private struct MacTransferView: View {
     }
 
     private var connectingCard: some View {
-        let title = transfer.selectedRoute == .usb
-            ? String(localized: "Connecting USB Camera")
-            : String(localized: "Connecting Camera")
-        return HStack(spacing: 12) {
+        HStack(spacing: 12) {
             ProgressView()
                 .controlSize(.small)
                 .tint(Color.komaWaiting)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text("Connecting USB-C Card Reader")
                     .font(.headline)
-                Text(transfer.statusMessage ?? String(localized: "Waiting for the camera…"))
+                Text(transfer.statusMessage ?? String(localized: "Waiting for camera in USB CARD READER mode…"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -621,12 +711,10 @@ private struct MacTransferView: View {
             Button("Cancel") {
                 transfer.cancelActiveOperation()
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
         }
         .komaMacPaperCard(cornerRadius: 10, padding: 16)
     }
-
-    // MARK: - Connected Camera Gallery
 
     private var selectedRemoteFrameCount: Int {
         transfer.remoteFrames.filter { frame in
@@ -653,29 +741,38 @@ private struct MacTransferView: View {
             : String(localized: "\(frameCount) frames (\(fileCount) files) on card")
 
         return VStack(alignment: .leading, spacing: 12) {
-            MacSectionHeader(LocalizedStringKey(cameraName), subtitle: countSummary) {
-                HStack(spacing: 8) {
-                    Button(allSelected ? String(localized: "Clear Selection") : String(localized: "Select All")) {
-                        if allSelected { transfer.clearSelection() } else { transfer.selectAllRemote() }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(transfer.isImporting || transfer.remoteItems.isEmpty)
-
-                    Button("Disconnect") {
-                        transfer.disconnectCamera()
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(transfer.isImporting)
+            HStack(alignment: .center, spacing: 10) {
+                KomaMacIcon(kind: .usbCamera, isSelected: false, size: 16)
+                    .foregroundStyle(.primary)
+                Text(cameraName)
+                    .font(KomaMacFont.sectionTitle)
+                    .foregroundStyle(.primary)
+                MacModeTag(text: "CARD READER", tone: .reader)
+                Text(countSummary)
+                    .font(KomaMacFont.mono(11))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button(allSelected ? String(localized: "Clear Selection") : String(localized: "Select All")) {
+                    if allSelected { transfer.clearSelection() } else { transfer.selectAllRemote() }
                 }
+                .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
+                .disabled(transfer.isImporting || transfer.remoteItems.isEmpty)
+
+                Button("Disconnect") {
+                    transfer.disconnectCamera()
+                }
+                .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
+                .disabled(transfer.isImporting)
             }
 
             if transfer.remoteFrames.isEmpty {
                 ContentUnavailableView(
                     "No Transferable Files",
                     systemImage: "photo.on.rectangle.angled",
-                    description: Text("Check the camera's USB CARD READER mode and file filters in Settings (⌘,).")
+                    description: Text("Check the camera's USB CARD READER mode and file filters in Import.")
                 )
-                .frame(maxWidth: .infinity, minHeight: 160)
+                .frame(maxWidth: .infinity, minHeight: 140)
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 168), spacing: 10)], spacing: 10) {
                     ForEach(transfer.remoteFrames) { frame in
@@ -724,7 +821,7 @@ private struct MacTransferView: View {
                         )
                     }
                 }
-                .buttonStyle(KomaMacInkButtonStyle())
+                .buttonStyle(KomaMacInkButtonStyle(compact: true))
                 .disabled(selectedFilesCount == 0 || transfer.isImporting)
 
                 Button {
@@ -732,17 +829,17 @@ private struct MacTransferView: View {
                 } label: {
                     Label("Import All New", systemImage: "square.and.arrow.down.on.square")
                 }
-                .buttonStyle(KomaMacSubtleButtonStyle())
+                .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
                 .disabled(transfer.remoteItems.isEmpty || transfer.isImporting)
 
-                if selectedFilesCount > 0 && selectedFramesCount != selectedFilesCount {
-                    Text("\(selectedFilesCount) files selected")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+                Spacer(minLength: 8)
+
+                Text(importFilterSummary)
+                    .font(KomaMacFont.mono(10.5))
+                    .foregroundStyle(.secondary)
             }
         }
-        .komaCard(cornerRadius: 12, padding: 16, bordered: true)
+        .komaMacPaperCard(cornerRadius: 12, padding: 16)
     }
 
     private func toggleRemoteFrame(_ frame: PhotoFrame<ImportItem>) {
@@ -768,7 +865,7 @@ private struct MacTransferView: View {
     private var librarySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             MacSectionHeader(
-                "Library",
+                "Local Library",
                 subtitle: String(localized: "\(transfer.frames.count) frames")
             ) {
                 HStack(spacing: 8) {
@@ -818,7 +915,7 @@ private struct MacTransferView: View {
     }
 
     private var emptyLibraryState: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             KomaMacIcon(kind: .photosLibrary, size: 34)
                 .foregroundStyle(.secondary.opacity(0.65))
 
@@ -826,25 +923,18 @@ private struct MacTransferView: View {
                 .font(KomaMacFont.display(18, weight: .semibold))
                 .foregroundStyle(.primary)
 
-            HStack(spacing: 10) {
-                Button("Scan Photos Library") {
-                    transfer.selectedRoute = .photos
-                    transfer.importFromPhotosLibrary()
-                }
-                .buttonStyle(KomaMacInkButtonStyle())
+            Text("Import from a USB-C camera, SD card, Photos Library, or drop a folder here.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
 
-                Button("Import Folder…") {
-                    showingFolderPicker = true
-                }
-                .buttonStyle(KomaMacSubtleButtonStyle())
-
-                Button("Connect USB-C Camera") {
-                    transfer.selectedRoute = .usb
-                    transfer.connectUSB()
-                }
-                .buttonStyle(KomaMacSubtleButtonStyle())
+            Button {
+                showingImportPopover = true
+            } label: {
+                Label("Import…", systemImage: "square.and.arrow.down")
             }
-            .disabled(!canStartImport)
+            .buttonStyle(KomaMacInkButtonStyle())
+            .disabled(transfer.isImporting)
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, minHeight: 260)
@@ -932,7 +1022,10 @@ private struct MacTransferView: View {
         }
         .onTapGesture(count: 1) {
             focusedFrameID = frame.id
-            if NSEvent.modifierFlags.contains(.command) {
+            let flags = NSEvent.modifierFlags
+            if flags.contains(.shift) {
+                selectRange(to: frame)
+            } else if flags.contains(.command) {
                 toggleFrameSelection(frame)
             } else {
                 selectSingleFrame(frame)
@@ -944,6 +1037,22 @@ private struct MacTransferView: View {
         }
         .onKeyPress(.return) {
             lightboxFrame = frame
+            return .handled
+        }
+        .onKeyPress(.leftArrow) {
+            stepSelection(from: frame, delta: -1)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            stepSelection(from: frame, delta: 1)
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            stepSelection(from: frame, delta: -3)
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            stepSelection(from: frame, delta: 3)
             return .handled
         }
         .onKeyPress(.delete) {
@@ -1068,14 +1177,11 @@ private struct MacTransferView: View {
         withAnimation(.snappy(duration: 0.16)) {
             transfer.selectedLocalIDs = [frame.id]
             inspectedFrameID = frame.id
-        }
-        if !commands.isInspectorPresented {
-            commands.isInspectorPresented = true
+            selectionAnchorID = frame.id
         }
     }
 
     private func toggleFrameSelection(_ frame: LocalFrame) {
-        var shouldShowInspector = false
         withAnimation(.snappy(duration: 0.16)) {
             if transfer.selectedLocalIDs.contains(frame.id) {
                 transfer.selectedLocalIDs.remove(frame.id)
@@ -1085,17 +1191,48 @@ private struct MacTransferView: View {
             } else {
                 transfer.selectedLocalIDs.insert(frame.id)
                 inspectedFrameID = frame.id
-                shouldShowInspector = true
+                selectionAnchorID = frame.id
             }
         }
-        if shouldShowInspector && !commands.isInspectorPresented {
-            commands.isInspectorPresented = true
+    }
+
+    private func selectRange(to target: LocalFrame) {
+        let ordered = filteredFrames
+        guard let targetIdx = ordered.firstIndex(where: { $0.id == target.id }) else {
+            selectSingleFrame(target)
+            return
         }
+        let anchorID = selectionAnchorID ?? inspectedFrameID ?? transfer.selectedLocalIDs.first
+        guard let anchorID, let anchorIdx = ordered.firstIndex(where: { $0.id == anchorID }) else {
+            selectSingleFrame(target)
+            return
+        }
+        let range = min(anchorIdx, targetIdx)...max(anchorIdx, targetIdx)
+        let ids = ordered[range].map(\.id)
+        withAnimation(.snappy(duration: 0.16)) {
+            if NSEvent.modifierFlags.contains(.command) {
+                transfer.selectedLocalIDs.formUnion(ids)
+            } else {
+                transfer.selectedLocalIDs = Set(ids)
+            }
+            inspectedFrameID = target.id
+        }
+    }
+
+    private func stepSelection(from frame: LocalFrame, delta: Int) {
+        let ordered = filteredFrames
+        guard let idx = ordered.firstIndex(where: { $0.id == frame.id }) else { return }
+        let nextIdx = max(0, min(ordered.count - 1, idx + delta))
+        guard nextIdx != idx else { return }
+        let nextFrame = ordered[nextIdx]
+        focusedFrameID = nextFrame.id
+        selectSingleFrame(nextFrame)
     }
 
     private func clearLocalSelection() {
         withAnimation(.snappy(duration: 0.16)) {
             transfer.selectedLocalIDs.removeAll()
+            selectionAnchorID = nil
         }
     }
 
@@ -1166,5 +1303,155 @@ private struct MacTransferView: View {
                 transfer.lastError = error.localizedDescription
             }
         }
+    }
+}
+
+// MARK: - Unified Import Popover (Sources + Inline Filters)
+
+private struct MacImportPopover: View {
+    @ObservedObject var transfer: PhotoTransferService
+    let canConnectUSB: Bool
+    let onConnectUSB: () -> Void
+    let onImportFolder: () -> Void
+    let onImportPhotos: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sourceRow(
+                icon: .usbCamera,
+                title: String(localized: "USB-C Camera…"),
+                subtitle: String(localized: "USB CARD READER mode"),
+                shortcut: "⇧⌘I",
+                disabled: !canConnectUSB,
+                action: onConnectUSB
+            )
+
+            sourceRow(
+                icon: .sdCard,
+                title: String(localized: "SD Card / Folder…"),
+                subtitle: String(localized: "Or drag & drop into Library"),
+                shortcut: "⇧⌘O",
+                disabled: transfer.isImporting,
+                action: onImportFolder
+            )
+
+            sourceRow(
+                icon: .photosLibrary,
+                title: String(localized: "Apple Photos Library…"),
+                subtitle: String(localized: "Scan Fujifilm photos"),
+                shortcut: "⇧⌘P",
+                disabled: transfer.isImporting,
+                action: onImportPhotos
+            )
+
+            Divider()
+                .overlay(Color.komaHairline)
+                .padding(.vertical, 4)
+
+            HStack {
+                Text("Include")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                filterToggleButton(title: "RAW", isOn: $transfer.includeRAW)
+                filterToggleButton(title: String(localized: "Movies"), isOn: $transfer.includeMovies)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+
+            HStack {
+                Text("Scan Limit")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 2) {
+                    limitPill(title: "30", value: 30)
+                    limitPill(title: "100", value: 100)
+                    limitPill(title: String(localized: "All"), value: nil)
+                }
+                .padding(2)
+                .background(Color.komaMacWell, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+        }
+        .padding(8)
+        .frame(width: 296)
+        .background(Color.komaMacPaper)
+    }
+
+    private func sourceRow(
+        icon: KomaMacIconKind,
+        title: String,
+        subtitle: String,
+        shortcut: String,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                KomaMacIcon(kind: icon, isSelected: false, size: 16)
+                    .foregroundStyle(.primary)
+                    .frame(width: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 6)
+                Text(shortcut)
+                    .font(KomaMacFont.mono(10))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .background(Color.clear)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+    }
+
+    private func filterToggleButton(title: String, isOn: Binding<Bool>) -> some View {
+        Button {
+            isOn.wrappedValue.toggle()
+        } label: {
+            Text(isOn.wrappedValue ? "\(title) ✓" : title)
+                .font(KomaMacFont.mono(10, bold: true))
+                .foregroundStyle(isOn.wrappedValue ? Color.komaPrimaryButtonFg : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    isOn.wrappedValue ? Color.komaPrimaryButtonBg : Color.komaMacCanvas,
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(isOn.wrappedValue ? Color.clear : Color.komaHairline, lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func limitPill(title: String, value: Int?) -> some View {
+        let isSelected = transfer.lastCountLimit == value
+        return Button {
+            transfer.lastCountLimit = value
+        } label: {
+            Text(title)
+                .font(KomaMacFont.mono(10, bold: isSelected))
+                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    isSelected ? Color.komaMacPaper : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
