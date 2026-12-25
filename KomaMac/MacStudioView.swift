@@ -42,6 +42,8 @@ struct MacRecipesView: View {
     @State private var categoryDraft = ""
     @State private var showingCategoryEditor = false
     @State private var localError: String?
+    @State private var activeToast: MacRecipeToast?
+    @State private var toastDismissTask: Task<Void, Never>?
 
     private var availableEmulsions: [FilmSimulation] {
         Array(Set(studio.recipes.map(\.filmSim))).sorted { $0.rawValue < $1.rawValue }
@@ -71,7 +73,8 @@ struct MacRecipesView: View {
             return String(localized: "Connecting USB-C… · \(countText)")
         }
         if studio.isUSBConnected {
-            return String(localized: "USB-C linked (\(studio.cameraSlots.count) slots) · \(countText)")
+            let device = studio.usbCameraDisplayLabel ?? String(localized: "USB-C")
+            return String(localized: "\(device) (\(studio.cameraSlots.count) slots) · \(countText)")
         }
         return countText
     }
@@ -79,16 +82,6 @@ struct MacRecipesView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if let banner = statusBannerContent {
-                    linkStatusBanner(banner)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                if let report = studio.lastSlotReports.first, !studio.isWorkingOnSlots {
-                    slotReportBanner(report)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
                 if !studio.cameraSlots.isEmpty {
                     cameraSlotsSection
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -121,6 +114,30 @@ struct MacRecipesView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.komaMacCanvas)
+        .overlay(alignment: .top) {
+            if let toast = displayedToast {
+                recipeToastPill(toast)
+                    .padding(.top, 12)
+                    .padding(.horizontal, 24)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: displayedToast)
+        .onChange(of: studio.lastSlotReportEventID) { _, eventID in
+            guard eventID != nil, let report = studio.lastSlotReports.first else { return }
+            presentToast(.report(report), autoDismissAfter: .seconds(3.5))
+        }
+        .onChange(of: studio.slotError) { _, error in
+            guard let error else { return }
+            presentToast(.error(error), autoDismissAfter: .seconds(6))
+        }
+        .onChange(of: studio.slotStatusMessage) { _, message in
+            guard let message, !studio.isConnectingUSB, !studio.isWorkingOnSlots, studio.slotError == nil else { return }
+            // Avoid double-toasting when a slot report toast is already handling the write verdict.
+            if case .report = activeToast { return }
+            presentToast(.info(message), autoDismissAfter: .seconds(3.0))
+        }
+        .onDisappear { toastDismissTask?.cancel() }
         .navigationTitle("Recipes")
         .searchable(
             text: $searchText,
@@ -291,92 +308,155 @@ struct MacRecipesView: View {
             } label: {
                 Label("New Recipe", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color.komaPrimaryButtonBg)
             .help("Create a new film recipe (⌘N)")
         }
     }
 
-    // MARK: - Status Banner
+    // MARK: - Floating Pill Toast (zero layout shift on VStack)
 
-    private var statusBannerContent: (tint: Color, message: String, isBusy: Bool)? {
-        if let error = studio.slotError {
-            return (.komaAlert, error, false)
-        }
+    private enum MacRecipeToast: Equatable {
+        case busy(String, canCancel: Bool)
+        case report(SlotReport)
+        case info(String)
+        case error(String)
+    }
+
+    private var displayedToast: MacRecipeToast? {
         if studio.isConnectingUSB {
-            return (.komaWaiting, studio.slotStatusMessage ?? String(localized: "Searching for camera in USB RAW CONV. mode…"), true)
+            return .busy(
+                studio.slotStatusMessage ?? String(localized: "Searching for camera in USB RAW CONV. mode…"),
+                canCancel: true
+            )
         }
-        if let message = studio.slotStatusMessage {
-            return (.komaActive, message, false)
+        if studio.isWorkingOnSlots, let message = studio.slotStatusMessage {
+            return .busy(message, canCancel: false)
         }
-        return nil
+        return activeToast
     }
 
-    private func linkStatusBanner(_ banner: (tint: Color, message: String, isBusy: Bool)) -> some View {
-        HStack(spacing: 10) {
-            MacStatusLED(tint: banner.tint, label: banner.message, isBusy: banner.isBusy)
-                .foregroundStyle(banner.tint)
-            Spacer()
-            if banner.isBusy && studio.isConnectingUSB {
-                Button("Cancel") {
-                    studio.cancelUSBRecipeConnect()
-                }
-                .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color.komaMacPaper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(banner.tint.opacity(0.32), lineWidth: 1)
+    private func presentToast(_ toast: MacRecipeToast, autoDismissAfter delay: Duration?) {
+        toastDismissTask?.cancel()
+        activeToast = toast
+        guard let delay else { return }
+        toastDismissTask = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { dismissToast() }
         }
     }
 
-    private func slotReportBanner(_ report: SlotReport) -> some View {
-        let tint: Color = report.isConfirmed ? .komaActive : .komaWaiting
-        return HStack(spacing: 10) {
-            Image(systemName: report.isConfirmed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(tint)
-            KomaTagPill(text: "C\(report.slot)", color: tint, monospaced: true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(report.name)
-                    .font(.caption.weight(.semibold))
+    private func dismissToast() {
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        if case .error = activeToast {
+            studio.clearSlotError()
+        }
+        activeToast = nil
+    }
+
+    private func recipeToastPill(_ toast: MacRecipeToast) -> some View {
+        let fill: Color
+        switch toast {
+        case .busy:
+            fill = Color(red: 0.80, green: 0.47, blue: 0.06)
+        case .report(let rep):
+            fill = rep.isConfirmed
+                ? Color(red: 0.11, green: 0.60, blue: 0.34)
+                : Color(red: 0.80, green: 0.47, blue: 0.06)
+        case .info:
+            fill = Color(red: 0.11, green: 0.60, blue: 0.34)
+        case .error:
+            fill = Color(red: 0.80, green: 0.20, blue: 0.22)
+        }
+
+        return HStack(spacing: 8) {
+            switch toast {
+            case .busy(let message, let canCancel):
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.white)
+                Text(message)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
-                switch report.verdict {
+                if canCancel {
+                    Button("Cancel") {
+                        studio.cancelUSBRecipeConnect()
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(Color.white.opacity(0.20), in: Capsule())
+                    .buttonStyle(.plain)
+                }
+
+            case .report(let rep):
+                Image(systemName: rep.isConfirmed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                switch rep.verdict {
                 case .confirmed:
-                    Text("Read-back verified")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    Text(String(localized: "Saved \(rep.name) to C\(rep.slot)"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
                 case .partial(let notes):
-                    Text(notes.joined(separator: " · "))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    Text(String(localized: "C\(rep.slot) \(rep.name): \(notes.first ?? "")"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                 case .failed(let reason):
-                    Text(reason)
-                        .font(.caption2)
-                        .foregroundStyle(Color.komaAlert)
+                    Text(String(localized: "C\(rep.slot) failed: \(reason)"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                 }
+
+            case .info(let message):
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(message)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+            case .error(let message):
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(message)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                Button {
+                    dismissToast()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                }
+                .buttonStyle(.plain)
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(tint.opacity(0.35), lineWidth: 1)
+        .padding(.vertical, 9)
+        .background(fill, in: Capsule())
+        .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+        .contentShape(Capsule())
+        .onTapGesture {
+            if case .busy = toast { return }
+            dismissToast()
         }
     }
 
     // MARK: - Hardware Slot Rack (C1–C7 + C0 live)
 
     private var cameraSlotsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            MacSectionHeader("Camera Slots", subtitle: String(localized: "C1–C7 hardware rack")) {
+        let rackSubtitle = studio.usbCameraDisplayLabel.map { "\($0) · C1–C7" } ?? String(localized: "C1–C7 hardware rack")
+        return VStack(alignment: .leading, spacing: 10) {
+            MacSectionHeader("Camera Slots", subtitle: rackSubtitle) {
                 if let backupURL = studio.lastSlotBackupURL {
                     Menu {
                         Button {
@@ -721,27 +801,43 @@ struct MacRecipesView: View {
                     ),
                 ])
 
+                let canPush = studio.isUSBConnected && !studio.isWorkingOnSlots
                 HStack(spacing: 8) {
-                    Menu {
-                        ForEach(1...7, id: \.self) { slot in
-                            Button("Load into C\(slot)") {
-                                change = SlotChange(operation: .write(recipe, slot))
-                            }
-                        }
-                    } label: {
+                    ZStack {
                         Label("Load C1–C7", systemImage: "square.and.arrow.down.on.square")
                             .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
                             .foregroundStyle(Color.komaPrimaryButtonFg)
+                            .padding(.horizontal, 10)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .frame(height: 28)
                             .background(
-                                Color.komaPrimaryButtonBg.opacity((studio.isUSBConnected && !studio.isWorkingOnSlots) ? 1.0 : 0.35),
+                                Color.komaPrimaryButtonBg.opacity(canPush ? 1.0 : 0.35),
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                             )
+                            .allowsHitTesting(false)
+
+                        Menu {
+                            ForEach(1...7, id: \.self) { slot in
+                                Button("Load into C\(slot)") {
+                                    change = SlotChange(operation: .write(recipe, slot))
+                                }
+                            }
+                        } label: {
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 28)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .opacity(0.015)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 28)
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .disabled(!canPush)
 
                     Button {
                         studio.applyLiveLook(recipe)
@@ -750,7 +846,9 @@ struct MacRecipesView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
-                    .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 28)
+                    .disabled(!canPush)
                 }
             }
             .padding(14)
@@ -1656,8 +1754,6 @@ struct MacFilmStatsView: View {
                 } label: {
                     Label("Scan Library", systemImage: "photo.stack")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.komaPrimaryButtonBg)
                 .disabled(studio.isScanningLooks)
             }
         }

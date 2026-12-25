@@ -38,7 +38,6 @@ struct MacRootView: View {
             .animation(KomaMacMotion.tabSwitch, value: commands.selectedItem)
         }
         .navigationSplitViewStyle(.balanced)
-        .tint(Color.komaPrimaryButtonBg)
         .background(Color.komaMacCanvas)
     }
 
@@ -224,7 +223,7 @@ struct MacRootView: View {
             return (.komaWaiting, String(localized: "Linking USB-C…"), true)
         }
         if studio.isUSBConnected {
-            return (.komaActive, String(localized: "Camera Linked"), false)
+            return (.komaActive, studio.usbCameraDisplayLabel ?? String(localized: "Camera Linked"), false)
         }
         return (.secondary, String(localized: "No Camera Connected"), false)
     }

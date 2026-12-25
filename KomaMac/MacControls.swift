@@ -82,7 +82,7 @@ struct KomaMacInkButtonStyle: ButtonStyle {
             .lineLimit(1)
             .foregroundStyle(Color.komaPrimaryButtonFg)
             .padding(.horizontal, compact ? 10 : 13)
-            .padding(.vertical, compact ? 5 : 7)
+            .frame(minHeight: compact ? 28 : 32)
             .background(
                 Color.komaPrimaryButtonBg.opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1.0) : 0.35),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -102,7 +102,7 @@ struct KomaMacSubtleButtonStyle: ButtonStyle {
             .lineLimit(1)
             .foregroundStyle(Color.primary.opacity(isEnabled ? 1.0 : 0.45))
             .padding(.horizontal, compact ? 10 : 12)
-            .padding(.vertical, compact ? 5 : 6.5)
+            .frame(minHeight: compact ? 28 : 32)
             .background(
                 Color.komaMacPaper.opacity(configuration.isPressed ? 0.72 : 1.0),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)

@@ -192,11 +192,20 @@ struct StudioView: View {
                         .contentTransition(.numericText())
 
                     if studio.isUSBConnected {
-                        KomaTagPill(
-                            text: String(localized: "\(studio.cameraSlots.count) slots"),
-                            color: .komaActive,
-                            monospaced: true
-                        )
+                        HStack(spacing: 6) {
+                            KomaTagPill(
+                                text: String(localized: "\(studio.cameraSlots.count) slots"),
+                                color: .komaActive,
+                                monospaced: true
+                            )
+                            if let fw = studio.usbCameraFirmware {
+                                KomaTagPill(
+                                    text: "fw \(fw)",
+                                    color: studio.usbWriteStatus == .verified ? .secondary : .komaWaiting,
+                                    monospaced: true
+                                )
+                            }
+                        }
                     } else {
                         Text("USB RAW CONV. mode")
                             .font(.caption)
@@ -269,6 +278,7 @@ struct StudioView: View {
     private var rootConnectHeadline: String {
         if studio.isConnectingUSB { return String(localized: "Searching…") }
         if studio.isUSBConnected {
+            if let model = studio.usbCameraModel { return model }
             return studio.isUsingDemoUSB
                 ? String(localized: "Demo X100VI")
                 : String(localized: "USB-C Camera")
@@ -790,11 +800,8 @@ struct RecipesWorkspaceView: View {
             }
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.84), value: activeToastReport != nil)
-        .onChange(of: studio.lastSlotReports.count) { _, _ in
-            showLatestWriteToast()
-        }
-        .onChange(of: studio.slotStatusMessage) { _, msg in
-            if msg != nil, !studio.lastSlotReports.isEmpty, !studio.isWorkingOnSlots {
+        .onChange(of: studio.lastSlotReportEventID) { _, eventID in
+            if eventID != nil {
                 showLatestWriteToast()
             }
         }
@@ -978,6 +985,7 @@ struct RecipesWorkspaceView: View {
     private var usbLinkHeadline: String {
         if studio.isConnectingUSB { return String(localized: "Searching for USB-C Camera…") }
         if studio.isUSBConnected {
+            if let model = studio.usbCameraModel { return model }
             return studio.isUsingDemoUSB
                 ? String(localized: "Demo X100VI Connected")
                 : String(localized: "USB-C Camera Linked")
@@ -987,7 +995,12 @@ struct RecipesWorkspaceView: View {
 
     private var usbLinkSubtitle: String {
         if studio.isConnectingUSB { return String(localized: "Set camera to USB RAW CONV. mode") }
-        if studio.isUSBConnected { return String(localized: "\(studio.cameraSlots.count) slots synced") }
+        if studio.isUSBConnected {
+            if let fw = studio.usbCameraFirmware {
+                return String(localized: "fw \(fw) · \(studio.cameraSlots.count) slots synced")
+            }
+            return String(localized: "\(studio.cameraSlots.count) slots synced")
+        }
         return String(localized: "USB RAW CONV. mode")
     }
 
@@ -1089,26 +1102,43 @@ struct RecipesWorkspaceView: View {
     }
 
     private func writeResultToast(_ rep: SlotReport) -> some View {
-        HStack(spacing: 10) {
+        let fill: Color = rep.isConfirmed
+            ? Color(red: 0.11, green: 0.60, blue: 0.34)
+            : Color(red: 0.80, green: 0.47, blue: 0.06)
+
+        return HStack(spacing: 10) {
             Image(systemName: rep.isConfirmed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(rep.isConfirmed ? Color.komaActive : Color.komaWaiting)
+                .foregroundStyle(.white)
 
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 6) {
-                    KomaTagPill(text: "C\(rep.slot)", color: rep.isConfirmed ? .komaActive : .komaWaiting, monospaced: true)
+                    Text("C\(rep.slot)")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.white.opacity(0.20), in: Capsule())
                     Text(rep.name)
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                 }
                 switch rep.verdict {
                 case .confirmed:
-                    Text("Read-back verified").font(.caption2).foregroundStyle(.secondary)
+                    Text("Read-back verified")
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.88))
                 case .partial(let notes):
-                    Text(notes.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(notes.joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .lineLimit(1)
                 case .failed(let reason):
-                    Text(reason).font(.caption2).foregroundStyle(Color.komaAlert).lineLimit(1)
+                    Text(reason)
+                        .font(.caption2)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
                 }
             }
 
@@ -1116,12 +1146,8 @@ struct RecipesWorkspaceView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color.komaSurface, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder((rep.isConfirmed ? Color.komaActive : Color.komaWaiting).opacity(0.35), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+        .background(fill, in: Capsule())
+        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
     }
 
     private func filmRecipeCard(_ recipe: Recipe, isCompact: Bool) -> some View {
