@@ -12,8 +12,11 @@
 import Combine
 import Foundation
 import FujiKit
+#if os(iOS)
 import Photos
+#endif
 
+#if os(iOS)
 struct SavedSettingsBackup: Identifiable, Equatable {
     let url: URL
     let name: String
@@ -23,6 +26,7 @@ struct SavedSettingsBackup: Identifiable, Equatable {
 
     var id: String { url.path }
 }
+#endif
 
 struct RenderedRawOutput: Identifiable {
     let id = UUID()
@@ -59,19 +63,19 @@ final class CameraStudioService: ObservableObject {
 
     @Published var recipes: [Recipe] = []
     @Published private(set) var notes: [Recipe: RecipeNote] = [:]
+    @Published private(set) var isICloudSyncEnabled: Bool
+    @Published private(set) var recipeSyncStatus: RecipeSyncStatus
+
+    private static let icloudSyncEnabledKey = "koma.recipes.icloudSyncEnabled"
+
+    let recipeSyncStore: RecipeSyncStore
+    private let defaults: UserDefaults
+    private let recipeCloudSync: any RecipeCloudSyncing
 
     func saveNote(_ note: RecipeNote, for recipe: Recipe) {
-        var next = notes
-        next[recipe] = note
-        do {
-            try FileManager.default.createDirectory(at: Self.notesURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(next).write(to: Self.notesURL, options: .atomic)
-            notes = next
-        } catch { slotError = error.localizedDescription }
-    }
-
-    private static var notesURL: URL {
-        PhotoTransferService.libraryRoot.appendingPathComponent(".recipe-notes.json")
+        let mutation = recipeSyncStore.saveNote(note, for: recipe)
+        syncRecipesFromStore()
+        enqueueCloudMutation(mutation)
     }
     @Published private(set) var usbLinkState: CameraLinkState = .searching
     @Published private(set) var isUSBConnected = false
@@ -96,8 +100,9 @@ final class CameraStudioService: ObservableObject {
     @Published private(set) var rawConvStatus: String?
     @Published private(set) var rawConvError: String?
 
-    // MARK: 4. BLE Settings Backup & .dat Inspector
+    // MARK: 4. BLE Settings Backup & .dat Inspector (iOS)
 
+    #if os(iOS)
     @Published private(set) var isBackingUpBLE = false
     @Published private(set) var bleBackupBytes = 0
     @Published private(set) var bleBackupStatus: String?
@@ -106,6 +111,7 @@ final class CameraStudioService: ObservableObject {
     @Published private(set) var inspectedProbe: FujiSettingsFile.Probe?
     @Published private(set) var inspectedFile: FujiSettingsFile?
     @Published private(set) var inspectedFileName: String?
+    #endif
 
     var onLog: ((String) -> Void)?
 
@@ -115,12 +121,85 @@ final class CameraStudioService: ObservableObject {
     private var rawConverter: FujiRawConverter?
     private var rawConnectTask: Task<Void, Never>?
 
-    init() {
-        loadRecipes()
-        if let data = try? Data(contentsOf: Self.notesURL) {
-            notes = (try? JSONDecoder().decode([Recipe: RecipeNote].self, from: data)) ?? [:]
+    init(
+        recipeDirectory: URL? = nil,
+        defaults: UserDefaults = .standard,
+        cloudSyncFactory: ((RecipeSyncStore) -> any RecipeCloudSyncing)? = nil
+    ) {
+        self.defaults = defaults
+        let directory = recipeDirectory ?? PhotoTransferService.libraryRoot
+        let store = RecipeSyncStore(directory: directory, starterRecipes: Self.starterRecipes)
+        self.recipeSyncStore = store
+
+        let enabled: Bool
+        if defaults.object(forKey: Self.icloudSyncEnabledKey) == nil {
+            enabled = true
+        } else {
+            enabled = defaults.bool(forKey: Self.icloudSyncEnabledKey)
         }
+        self.isICloudSyncEnabled = enabled
+
+        let cloudSync = cloudSyncFactory?(store) ?? CloudKitRecipeSyncService(store: store)
+        self.recipeCloudSync = cloudSync
+        self.recipeSyncStatus = enabled ? cloudSync.status : .disabled
+
+        self.recipes = store.recipes
+        self.notes = store.notes
+
+        cloudSync.onStatusChange = { [weak self] newStatus in
+            guard let self else { return }
+            self.recipeSyncStatus = self.isICloudSyncEnabled ? newStatus : .disabled
+        }
+        cloudSync.onStoreChanged = { [weak self] in
+            self?.syncRecipesFromStore()
+        }
+        cloudSync.onLog = { [weak self] msg in
+            self?.log(msg)
+        }
+
+        if enabled {
+            cloudSync.start()
+            self.recipeSyncStatus = cloudSync.status
+        }
+
+        #if os(iOS)
         reloadSavedBackups()
+        #endif
+    }
+
+    // MARK: - iCloud Recipe Sync
+
+    func setICloudSyncEnabled(_ enabled: Bool) {
+        guard isICloudSyncEnabled != enabled else { return }
+        isICloudSyncEnabled = enabled
+        defaults.set(enabled, forKey: Self.icloudSyncEnabledKey)
+        if enabled {
+            recipeCloudSync.start()
+            recipeSyncStatus = recipeCloudSync.status
+        } else {
+            recipeCloudSync.stop()
+            recipeSyncStatus = .disabled
+        }
+    }
+
+    func syncRecipesNow() {
+        guard isICloudSyncEnabled else { return }
+        recipeCloudSync.syncNow()
+    }
+
+    func handleAppDidBecomeActive() {
+        guard isICloudSyncEnabled else { return }
+        recipeCloudSync.handleForegroundActivation()
+    }
+
+    private func syncRecipesFromStore() {
+        recipes = recipeSyncStore.recipes
+        notes = recipeSyncStore.notes
+    }
+
+    private func enqueueCloudMutation(_ mutation: RecipeSyncMutation) {
+        guard isICloudSyncEnabled, !mutation.isEmpty else { return }
+        recipeCloudSync.enqueue(mutation: mutation)
     }
 
     // MARK: - 1. Film Simulation Analytics (LookCounts)
@@ -155,75 +234,33 @@ final class CameraStudioService: ObservableObject {
     // MARK: - 2. Recipe Library & USB-C C1–C7 + Live Look
 
     func addRecipe(_ recipe: Recipe) {
-        recipes.insert(recipe, at: 0)
-        persistRecipes()
+        let mutation = recipeSyncStore.add(recipe)
+        syncRecipesFromStore()
+        enqueueCloudMutation(mutation)
     }
 
     func updateRecipe(_ old: Recipe, with updated: Recipe) {
-        guard let idx = recipes.firstIndex(of: old) else { return }
-        recipes[idx] = updated
-        persistRecipes()
-        if let existingNote = notes[old] {
-            var next = notes
-            next.removeValue(forKey: old)
-            next[updated] = existingNote
-            persistNotes(next)
-        }
+        let mutation = recipeSyncStore.update(old, with: updated)
+        syncRecipesFromStore()
+        enqueueCloudMutation(mutation)
     }
 
     func deleteRecipe(_ recipe: Recipe) {
-        recipes.removeAll { $0 == recipe }
-        persistRecipes()
-        if notes[recipe] != nil {
-            var next = notes
-            next.removeValue(forKey: recipe)
-            persistNotes(next)
-        }
+        let mutation = recipeSyncStore.delete(recipe)
+        syncRecipesFromStore()
+        enqueueCloudMutation(mutation)
     }
 
     func duplicateRecipe(_ recipe: Recipe) {
-        let copy = Recipe(
-            name: "\(recipe.name) Copy",
-            filmSim: recipe.filmSim,
-            grain: recipe.grain,
-            colorChrome: recipe.colorChrome,
-            colorChromeFxBlue: recipe.colorChromeFxBlue,
-            whiteBalance: recipe.whiteBalance,
-            kelvin: recipe.kelvin,
-            wbShiftR: recipe.wbShiftR,
-            wbShiftB: recipe.wbShiftB,
-            dynamicRange: recipe.dynamicRange,
-            highlight: recipe.highlight,
-            shadow: recipe.shadow,
-            color: recipe.color,
-            sharpness: recipe.sharpness,
-            noiseReduction: recipe.noiseReduction,
-            clarity: recipe.clarity,
-            why: recipe.why
-        )
-        if let idx = recipes.firstIndex(of: recipe) {
-            recipes.insert(copy, at: idx + 1)
-        } else {
-            recipes.insert(copy, at: 0)
-        }
-        persistRecipes()
+        let mutation = recipeSyncStore.duplicate(recipe)
+        syncRecipesFromStore()
+        enqueueCloudMutation(mutation)
     }
 
     func deleteRecipes(at offsets: IndexSet) {
-        for index in offsets.sorted(by: >) where recipes.indices.contains(index) {
-            recipes.remove(at: index)
-        }
-        persistRecipes()
-    }
-
-    private func persistNotes(_ next: [Recipe: RecipeNote]) {
-        do {
-            try FileManager.default.createDirectory(at: Self.notesURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(next).write(to: Self.notesURL, options: .atomic)
-            notes = next
-        } catch {
-            slotError = error.localizedDescription
-        }
+        let mutation = recipeSyncStore.delete(at: offsets)
+        syncRecipesFromStore()
+        enqueueCloudMutation(mutation)
     }
 
     func importRecipes(from url: URL) {
@@ -231,13 +268,16 @@ final class CameraStudioService: ObservableObject {
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
+            let imported: [Recipe]
             if let list = try? JSONDecoder().decode([Recipe].self, from: data) {
-                recipes.insert(contentsOf: list, at: 0)
+                imported = list
             } else {
                 let single = try Recipe.single(from: data, pathLabel: url.lastPathComponent)
-                recipes.insert(single, at: 0)
+                imported = [single]
             }
-            persistRecipes()
+            let mutation = recipeSyncStore.importRecipes(imported)
+            syncRecipesFromStore()
+            enqueueCloudMutation(mutation)
             slotStatusMessage = String(localized: "Imported recipes from \(url.lastPathComponent)")
         } catch {
             slotError = String(localized: "Import failed: \(error.localizedDescription)")
@@ -533,6 +573,54 @@ final class CameraStudioService: ObservableObject {
         }
     }
 
+    /// Cancels in-flight USB and RAW converter sessions and awaits disconnect for clean teardown.
+    func closeAllSessions() async {
+        usbConnectTask?.cancel()
+        usbConnectTask = nil
+        rawConnectTask?.cancel()
+        rawConnectTask = nil
+        isConnectingUSB = false
+        isWorkingOnSlots = false
+        isConnectingRawConv = false
+        isRawConvBusy = false
+        await disconnectUSBRecipes(clearMessages: true)
+        await disconnectRawConverter(clearMessages: true)
+    }
+
+    /// Synchronous app-termination helper that clears state immediately and dispatches session disconnects.
+    func shutdownForTermination() {
+        usbConnectTask?.cancel()
+        usbConnectTask = nil
+        usbStateTask?.cancel()
+        usbStateTask = nil
+        rawConnectTask?.cancel()
+        rawConnectTask = nil
+        isConnectingUSB = false
+        isWorkingOnSlots = false
+        isConnectingRawConv = false
+        isRawConvBusy = false
+
+        let link = activeCameraLink
+        let converter = rawConverter
+        activeCameraLink = nil
+        rawConverter = nil
+        cameraSlots = []
+        lastSlotBackupURL = nil
+        isUSBConnected = false
+        isUsingDemoUSB = false
+        usbLinkState = .searching
+        rawConvCameraInfo = nil
+        loadedRAFResult = nil
+        loadedRAFName = nil
+
+        if link != nil || converter != nil {
+            Task {
+                await link?.disconnect()
+                await converter?.disconnect()
+            }
+        }
+    }
+
     func loadRAFForConversion(url: URL, securityScoped: Bool = true) {
         guard let conv = rawConverter else {
             rawConvError = String(localized: "Connect your camera in USB RAW CONV. mode first.")
@@ -608,6 +696,7 @@ final class CameraStudioService: ObservableObject {
                 self.rawConvStatus = String(localized: "Rendered \"\(recipe.name)\" in \(secs)s")
                 self.log("X-Processor rendered \(recipe.name) in \(Int(result.totalMs))ms")
 
+                #if os(iOS)
                 if saveToPhotos {
                     let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
                     if status == .authorized || status == .limited {
@@ -616,6 +705,9 @@ final class CameraStudioService: ObservableObject {
                         }
                     }
                 }
+                #else
+                _ = saveToPhotos
+                #endif
             } catch {
                 self.rawConvError = "\(error)"
                 self.rawConvStatus = nil
@@ -623,6 +715,7 @@ final class CameraStudioService: ObservableObject {
         }
     }
 
+    #if os(iOS)
     // MARK: - 4. BLE Settings Backup & .dat Inspector (over Koma's shared BLE link)
 
     func backupSettingsOverBLE(using camera: RegisteredCamera?, cameraName: String) {
@@ -708,26 +801,9 @@ final class CameraStudioService: ObservableObject {
         savedBackups = items
     }
 
-    // MARK: - Persistence helpers
+    #endif
 
-    private func loadRecipes() {
-        if let data = try? Data(contentsOf: Self.recipesFileURL),
-           let decoded = try? JSONDecoder().decode([Recipe].self, from: data),
-           !decoded.isEmpty {
-            recipes = decoded
-            return
-        }
-        recipes = Self.starterRecipes
-    }
-
-    private func persistRecipes() {
-        try? FileManager.default.createDirectory(at: PhotoTransferService.libraryRoot, withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(recipes) {
-            try? data.write(to: Self.recipesFileURL, options: .atomic)
-        }
-    }
+    // MARK: - Logging
 
     private func log(_ msg: String) {
         print("🎞️ \(msg)")

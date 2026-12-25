@@ -14,12 +14,80 @@ import Combine
 import Foundation
 import FujiKit
 import ImageIO
-import Photos
+#if canImport(Photos)
+@preconcurrency import Photos
+#endif
+#if os(iOS)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import UniformTypeIdentifiers
 
+#if os(iOS)
+typealias WifiBackgroundExpiration = @MainActor @Sendable () -> Void
+
+@MainActor
+struct WifiIdleTimer {
+    let isDisabled: @MainActor () -> Bool
+    let setDisabled: @MainActor (Bool) -> Void
+
+    static var live: WifiIdleTimer {
+        WifiIdleTimer(
+            isDisabled: { UIApplication.shared.isIdleTimerDisabled },
+            setDisabled: { UIApplication.shared.isIdleTimerDisabled = $0 }
+        )
+    }
+}
+
+@MainActor
+struct WifiBackgroundTask {
+    let begin: @MainActor (@escaping WifiBackgroundExpiration) -> AnyHashable
+    let end: @MainActor (AnyHashable) -> Void
+
+    static var live: WifiBackgroundTask {
+        WifiBackgroundTask(
+            begin: { expiration in
+                let id = UIApplication.shared.beginBackgroundTask(withName: "Koma WiFi Import") {
+                    expiration()
+                }
+                return AnyHashable(id)
+            },
+            end: { token in
+                guard let id = token.base as? UIBackgroundTaskIdentifier, id != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        )
+    }
+}
+
+@MainActor
+private final class WifiBackgroundTaskHandle {
+    private var token: AnyHashable?
+    private var ended = false
+
+    func setToken(_ token: AnyHashable, scheduler: WifiBackgroundTask) {
+        guard !ended else {
+            scheduler.end(token)
+            return
+        }
+        self.token = token
+    }
+
+    func finish(scheduler: WifiBackgroundTask) {
+        guard !ended else { return }
+        ended = true
+        guard let token else { return }
+        self.token = nil
+        scheduler.end(token)
+    }
+}
+#endif
+
 enum TransferRouteOption: String, CaseIterable, Identifiable {
+    #if os(iOS)
     case wifi = "Wi-Fi"
+    #endif
     case usb = "USB-C"
     case folder = "Folder"
     case photos = "Photos"
@@ -28,7 +96,9 @@ enum TransferRouteOption: String, CaseIterable, Identifiable {
 
     var symbolName: String {
         switch self {
+        #if os(iOS)
         case .wifi: return "wifi"
+        #endif
         case .usb: return "cable.connector"
         case .folder: return "folder"
         case .photos: return "photo.on.rectangle"
@@ -37,7 +107,9 @@ enum TransferRouteOption: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        #if os(iOS)
         case .wifi: return String(localized: "BLE wake + PTP/IP (JPEG & Video)")
+        #endif
         case .usb: return String(localized: "USB-C Card Reader (RAW + JPEG)")
         case .folder: return String(localized: "SD Card Reader / Files Folder")
         case .photos: return String(localized: "Scan Fujifilm shots in Photos")
@@ -114,26 +186,45 @@ final class PhotoTransferService: ObservableObject {
     // MARK: Library location
 
     static var libraryRoot: URL {
+        #if os(macOS)
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            let realHome = URL(fileURLWithPath: String(cString: dir), isDirectory: true)
+            return realHome
+                .appendingPathComponent("Pictures", isDirectory: true)
+                .appendingPathComponent("Koma", isDirectory: true)
+        }
+        return FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Koma", isDirectory: true)
+        #else
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Koma", isDirectory: true)
+        #endif
     }
 
     let library = ImportLibrary(root: PhotoTransferService.libraryRoot)
 
     // MARK: Published state
 
+    #if os(iOS)
     @Published var selectedRoute: TransferRouteOption = .wifi
+    #else
+    @Published var selectedRoute: TransferRouteOption = .usb
+    #endif
     @Published private(set) var wifiPhase: WifiConnectionPhase = .idle
     @Published private(set) var cameraPrompt: String?
+    #if os(iOS)
     @Published private(set) var wifiCredentials: CameraWifiCredentials?
     @Published private(set) var lastWifiCredentials: CameraWifiCredentials?
     @Published var photoSize: PhotoSize = .original
+    #endif
     @Published var includeMovies = false
     @Published var includeRAW = true
     @Published var lastCountLimit: Int? = 30
+    #if os(iOS)
     @Published var autoSaveToPhotos: Bool = PairedCameraStore.autoSaveToPhotos {
         didSet { PairedCameraStore.autoSaveToPhotos = autoSaveToPhotos }
     }
+    #endif
 
     // Active camera browse session (Wi-Fi or USB-C)
     @Published private(set) var remoteItems: [ImportItem] = [] {
@@ -145,7 +236,7 @@ final class PhotoTransferService: ObservableObject {
     }
     private(set) var remoteFrames: [PhotoFrame<ImportItem>] = []
     @Published private(set) var thumbnails: [String: Data] = [:]
-    @Published private(set) var thumbnailImages: [String: UIImage] = [:]
+    @Published private(set) var thumbnailImages: [String: KomaImage] = [:]
     @Published var selectedItemIDs: Set<String> = []
     @Published private(set) var isImporting = false
     private var importRoute: ImportRoute?
@@ -184,8 +275,16 @@ final class PhotoTransferService: ObservableObject {
     var onLog: ((String) -> Void)?
 
     // Active transport handles
+    #if os(iOS)
     private let network: CameraWifiSession.Network
+    private let idleTimer: WifiIdleTimer
+    private let backgroundTask: WifiBackgroundTask
+    private let wifiKeepAliveInterval: Duration
+    private let wifiKeepAliveProbe: WifiKeepAliveProbe
+    private var savedIdleTimerDisabled: Bool?
+    private var wifiBackgroundTask: WifiBackgroundTaskHandle?
     private var wifi: CameraWifiSession?
+    #endif
     private var activeUSBSource: ImageCaptureFileSource?
     private var activeTask: Task<Void, Never>?
     private var closing: Task<Void, Never>?
@@ -193,18 +292,40 @@ final class PhotoTransferService: ObservableObject {
     private var queuedThumbIDs: Set<String> = []
     private var thumbnailTask: Task<Void, Never>?
 
-    init(network: CameraWifiSession.Network = .init()) {
+    #if os(iOS)
+    init(
+        network: CameraWifiSession.Network = .init(),
+        idleTimer: WifiIdleTimer? = nil,
+        backgroundTask: WifiBackgroundTask? = nil,
+        wifiKeepAliveInterval: Duration = .seconds(4),
+        wifiKeepAliveProbe: @escaping WifiKeepAliveProbe = WifiKeepAlive.probe
+    ) {
         self.network = network
+        self.idleTimer = idleTimer ?? .live
+        self.backgroundTask = backgroundTask ?? .live
+        self.wifiKeepAliveInterval = wifiKeepAliveInterval
+        self.wifiKeepAliveProbe = wifiKeepAliveProbe
         reloadLibrary()
     }
+    #else
+    init() {
+        reloadLibrary()
+    }
+    #endif
 
     // MARK: - Camera galleries
 
+    #if os(iOS)
     func connectWifi(_ access: CameraWifiSession.Access) {
         guard !isImporting else { return }
         disconnectCamera()
         lastError = nil
-        let session = CameraWifiSession(network: network)
+        holdScreenAwake()
+        let session = CameraWifiSession(
+            network: network,
+            keepAliveInterval: wifiKeepAliveInterval,
+            keepAliveProbe: wifiKeepAliveProbe
+        )
         wifi = session
         let sessionID = session.id
         switch access {
@@ -259,13 +380,17 @@ final class PhotoTransferService: ObservableObject {
                 let items = try await camera.list(hint: ListHint(since: nil, last: self.lastCountLimit))
                 try Task.checkCancellation()
                 self.showGallery(items, name: gallery.cameraName ?? "FUJIFILM")
-                session.startKeepAlive()
+                session.startKeepAlive(
+                    isBusy: { [weak self] in self?.isWifiSessionBusy ?? true },
+                    onRemoteExit: { [weak self] in self?.wifiSessionDidExit(sessionID) }
+                )
             } catch {
                 guard self.wifi === session else { return }
                 self.connectionFailed(error)
             }
         }
     }
+    #endif
 
     func connectUSB() {
         guard !isImporting else { return }
@@ -293,6 +418,57 @@ final class PhotoTransferService: ObservableObject {
             }
         }
     }
+
+    #if os(iOS)
+    private var isWifiSessionBusy: Bool {
+        (isImporting && importRoute == .wifi)
+            || thumbnailTask != nil
+            || !thumbnailQueue.isEmpty
+            || !queuedThumbIDs.isEmpty
+    }
+
+    private func wifiSessionDidExit(_ sessionID: UUID) {
+        guard let wifi, wifi.id == sessionID else { return }
+        log("Camera left Wi-Fi")
+        disconnectCamera()
+    }
+
+    private func holdScreenAwake() {
+        guard savedIdleTimerDisabled == nil else { return }
+        let previous = idleTimer.isDisabled()
+        savedIdleTimerDisabled = previous
+        if !previous { idleTimer.setDisabled(true) }
+    }
+
+    private func restoreScreenAwake() {
+        guard let previous = savedIdleTimerDisabled else { return }
+        savedIdleTimerDisabled = nil
+        idleTimer.setDisabled(previous)
+    }
+
+    @discardableResult
+    private func beginWifiImportBackgroundTask() -> Bool {
+        guard !Task.isCancelled, wifi != nil else { return false }
+        guard wifiBackgroundTask == nil else { return false }
+        let handle = WifiBackgroundTaskHandle()
+        wifiBackgroundTask = handle
+        let token = backgroundTask.begin { [weak self, weak handle] in
+            guard let self, let handle, self.wifiBackgroundTask === handle else { return }
+            self.log("Wi-Fi import background time expired; cancelling")
+            handle.finish(scheduler: self.backgroundTask)
+            self.wifiBackgroundTask = nil
+            self.activeTask?.cancel()
+        }
+        handle.setToken(token, scheduler: backgroundTask)
+        return true
+    }
+
+    private func endWifiImportBackgroundTask() {
+        guard let handle = wifiBackgroundTask else { return }
+        wifiBackgroundTask = nil
+        handle.finish(scheduler: backgroundTask)
+    }
+    #endif
 
     private var listing = false
 
@@ -355,14 +531,23 @@ final class PhotoTransferService: ObservableObject {
                     if self.currentCameraSource === source { self.queuedThumbIDs.remove(item.id) }
                 }
                 if self.thumbnails[item.id] != nil { continue }
-                if let data = try? await source.thumbnail(for: item), !data.isEmpty, !Task.isCancelled {
-                    let image = await Task.detached(priority: .utility) { UIImage(data: data) }.value
-                    if !Task.isCancelled {
-                        self.thumbnails[item.id] = data
-                        if let image {
-                            self.thumbnailImages[item.id] = image
+                do {
+                    if let data = try await source.thumbnail(for: item), !data.isEmpty, !Task.isCancelled {
+                        let image = await Task.detached(priority: .utility) { KomaImage(data: data) }.value
+                        if !Task.isCancelled {
+                            self.thumbnails[item.id] = data
+                            if let image {
+                                self.thumbnailImages[item.id] = image
+                            }
                         }
                     }
+                } catch let error as ImportError where source.route == .wifi && error.isLinkFailure {
+                    guard !Task.isCancelled, self.currentCameraSource === source else { break }
+                    self.log("Wi-Fi thumbnail link failure; closing gallery: \(error)")
+                    self.disconnectCamera()
+                    break
+                } catch {
+                    // On Wi-Fi, only a lost link ends the gallery; other thumbnail failures leave the rest queued.
                 }
             }
         }
@@ -397,12 +582,14 @@ final class PhotoTransferService: ObservableObject {
         selectedItemIDs.removeAll()
     }
 
+    #if os(iOS)
     func updatePhotoSize(_ size: PhotoSize) {
         photoSize = size
         if let camera = wifi?.camera {
             Task { await camera.setPhotoSize(size) }
         }
     }
+    #endif
 
     func downloadSelected() {
         let targets = remoteItems.filter { selectedItemIDs.contains($0.id) }
@@ -436,13 +623,19 @@ final class PhotoTransferService: ObservableObject {
 
         activeTask = Task { [weak self] in
             guard let self else { return }
-            await self.finishInFlightThumbnail()
+            #if os(iOS)
+            let holdsBackgroundTask = source.route == .wifi && self.beginWifiImportBackgroundTask()
+            #endif
             defer {
+                #if os(iOS)
+                if holdsBackgroundTask { self.endWifiImportBackgroundTask() }
+                #endif
                 self.importRoute = nil
                 self.isImporting = false
                 self.currentFileLabel = nil
                 self.pumpThumbnailQueueIfNeeded()
             }
+            await self.finishInFlightThumbnail()
             await self.runImporter(source: source, options: opts)
         }
     }
@@ -476,15 +669,23 @@ final class PhotoTransferService: ObservableObject {
 
         activeTask = Task { [weak self] in
             guard let self else { return }
+            #if os(iOS)
+            let holdsBackgroundTask = source.route == .wifi && self.beginWifiImportBackgroundTask()
+            #endif
+            defer {
+                #if os(iOS)
+                if holdsBackgroundTask { self.endWifiImportBackgroundTask() }
+                #endif
+                self.importRoute = nil
+                self.isImporting = false
+                self.currentFileLabel = nil
+                self.pumpThumbnailQueueIfNeeded()
+            }
             await self.finishInFlightThumbnail()
             let subset = SelectedItemsPhotoSource(wrapping: source, items: items, cachedThumbnails: self.thumbnails)
             let scoped = folder?.startAccessingSecurityScopedResource() == true
             defer {
                 if scoped { folder?.stopAccessingSecurityScopedResource() }
-                self.importRoute = nil
-                self.isImporting = false
-                self.currentFileLabel = nil
-                self.pumpThumbnailQueueIfNeeded()
             }
 
             let failed = await self.runImporter(source: subset, options: opts, retryUnderlying: source, folder: folder)
@@ -538,7 +739,8 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
-    func importFromPhotosLibrary(cameraModel: String) {
+    #if canImport(Photos)
+    func importFromPhotosLibrary(cameraModel: String? = nil) {
         guard !isImporting else { return }
         cancelActiveOperation()
         importRoute = .photos
@@ -556,15 +758,8 @@ final class PhotoTransferService: ObservableObject {
                 self.isImporting = false
                 self.currentFileLabel = nil
             }
-            let rawTitle = CameraAssetCatalog.modelTitle(forCameraNamed: cameraModel)
-                .replacingOccurrences(of: " ", with: "")
-            // Strip BLE trailing 4-hex suffix like "X-E5-1D7B" if reportedModel wasn't read yet.
-            let modelToken = rawTitle.replacingOccurrences(
-                of: #"-[0-9A-Fa-f]{4,}$"#,
-                with: "",
-                options: .regularExpression
-            )
-            let source = PhotoLibrarySource(model: modelToken.isEmpty ? "X100VI" : modelToken) { [weak self] msg in
+            let modelFilter = Self.normalizeModelFilter(cameraModel)
+            let source = FujifilmPhotoLibrarySource(modelFilter: modelFilter) { [weak self] msg in
                 Task { @MainActor [weak self] in self?.log(msg) }
             }
             let opts = ImportOptions(
@@ -579,6 +774,27 @@ final class PhotoTransferService: ObservableObject {
             _ = await self.runImporter(source: source, options: opts)
         }
     }
+
+    private static func normalizeModelFilter(_ cameraModel: String?) -> String? {
+        guard let cameraModel else { return nil }
+        let trimmed = cameraModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        #if os(iOS)
+        let title = CameraAssetCatalog.modelTitle(forCameraNamed: trimmed)
+        #else
+        let title = trimmed.replacingOccurrences(
+            of: #"^FUJIFILM\s+"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        #endif
+        let compact = title
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: #"-[0-9A-Fa-f]{4,}$"#, with: "", options: .regularExpression)
+            .uppercased()
+        return compact.isEmpty ? nil : compact
+    }
+    #endif
 
     @discardableResult
     private func runImporter(
@@ -619,10 +835,12 @@ final class PhotoTransferService: ObservableObject {
                     }
                 case .saved(let item, let url, let bytes, _):
                     log("Saved \(item.name) (\(bytes / 1024) KB)")
+                    #if os(iOS)
                     if autoSaveToPhotos, source.route != .photos, [.jpeg, .heif, .movie].contains(item.kind) {
                         do { try await saveToPhotosLibrary(url: url, kind: item.kind) }
                         catch { lastError = String(localized: "Saved in Koma only: \(error.localizedDescription)") }
                     }
+                    #endif
                 case .failed(let item, let reason):
                     log("Failed \(item.name): \(reason)")
                     if downloading == item.id { failed.append(item) }
@@ -669,9 +887,11 @@ final class PhotoTransferService: ObservableObject {
 
     // MARK: - Disconnect & Cleanup
 
+    #if os(iOS)
     func disconnectWifi() {
-        if wifi != nil { disconnectCamera() }
+        if wifi != nil || savedIdleTimerDisabled != nil { disconnectCamera() }
     }
+    #endif
 
     func disconnectCamera() {
         // Forgetting a BLE camera must not cancel an independent local import.
@@ -682,6 +902,9 @@ final class PhotoTransferService: ObservableObject {
         let thumbnailsInFlight = thumbnailTask
         clearThumbnailQueue()
 
+        #if os(iOS)
+        endWifiImportBackgroundTask()
+        restoreScreenAwake()
         if let wifi {
             // A late join/rejoin must finish before leave, and leave must finish
             // before any later join, even for an immediate retry of the same SSID.
@@ -698,6 +921,14 @@ final class PhotoTransferService: ObservableObject {
             }
         }
         wifi = nil
+        #else
+        if let source = activeUSBSource {
+            closing = Task { [closing] in
+                await closing?.value
+                await source.close()
+            }
+        }
+        #endif
         activeUSBSource = nil
         listing = false
         retryFailed = nil
@@ -706,7 +937,9 @@ final class PhotoTransferService: ObservableObject {
         thumbnailImages = [:]
         selectedItemIDs = []
         cameraPrompt = nil
+        #if os(iOS)
         wifiCredentials = nil
+        #endif
         wifiPhase = .idle
         if !localImport { statusMessage = nil }
     }
@@ -733,6 +966,7 @@ final class PhotoTransferService: ObservableObject {
         }
     }
 
+    #if canImport(Photos)
     func saveToPhotosLibrary(url: URL, kind: ImportFileKind) async throws {
         try await saveToPhotosLibrary(files: [(url, kind)])
     }
@@ -745,7 +979,11 @@ final class PhotoTransferService: ObservableObject {
         guard !files.isEmpty else { return }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
+            #if os(macOS)
+            throw ImportError.notAuthorized("Allow Koma to save photos in System Settings › Privacy & Security › Photos.")
+            #else
             throw ImportError.notAuthorized("Allow Koma to save photos in Settings › Privacy › Photos.")
+            #endif
         }
         try await PHPhotoLibrary.shared().performChanges {
             for file in files {
@@ -754,6 +992,7 @@ final class PhotoTransferService: ObservableObject {
             }
         }
     }
+    #endif
 
     func deleteImportedPhotos(_ photos: [ImportedPhoto]) async {
         let fileManager = FileManager.default
@@ -790,6 +1029,7 @@ final class PhotoTransferService: ObservableObject {
 
     // MARK: - Helpers
 
+    #if os(iOS)
     var isWifiConnected: Bool { wifi != nil && wifiPhase.isConnected }
 
     var activeOrLastWifiCredentials: CameraWifiCredentials? {
@@ -799,9 +1039,12 @@ final class PhotoTransferService: ObservableObject {
     func clearLastWifiCredentials() {
         lastWifiCredentials = nil
     }
+    #endif
 
     private var currentCameraSource: (any PhotoSource)? {
+        #if os(iOS)
         if let camera = wifi?.camera, wifiPhase.isConnected { return camera }
+        #endif
         if let activeUSBSource, wifiPhase.isConnected { return activeUSBSource }
         return nil
     }
@@ -929,6 +1172,7 @@ extension ImportLibrary {
     }
 }
 
+#if os(iOS)
 extension PhotoTransferService {
     var hasSampleFrames: Bool {
         importedDays.contains { $0.photos.contains { $0.route == "sample" } }
@@ -1083,6 +1327,7 @@ extension PhotoTransferService {
         return mutable as Data
     }
 }
+#endif
 
 /// Thin `PhotoSource` adapter so selective downloads and failed-item retries run
 /// through FujiKit's `PhotoImporter.run` while keeping the active camera session open.
@@ -1120,3 +1365,302 @@ private final class SelectedItemsPhotoSource: PhotoSource, @unchecked Sendable {
 
     func close() async {}
 }
+
+#if canImport(Photos)
+/// Cross-platform Apple Photos source (iOS, iPadOS, macOS) that discovers both:
+///  1. Every image asset in any user album named "Koma" (case-insensitive), even if renamed.
+///  2. Fujifilm images across the Photos library (matching any Fujifilm body when `modelFilter` is nil).
+nonisolated private final class FujifilmPhotoLibrarySource: PhotoSource, @unchecked Sendable {
+    let route = ImportRoute.photos
+    private let modelFilter: String?
+    private let deepScan: Bool
+    private let log: @Sendable (String) -> Void
+    private let lock = NSLock()
+    private var resources: [String: PHAssetResource] = [:]
+
+    init(
+        modelFilter: String? = nil,
+        deepScan: Bool = false,
+        log: @escaping @Sendable (String) -> Void = { _ in }
+    ) {
+        let trimmed = modelFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            self.modelFilter = Self.normalizeModel(trimmed)
+        } else {
+            self.modelFilter = nil
+        }
+        self.deepScan = deepScan
+        self.log = log
+    }
+
+    private static func authorize() async -> Bool {
+        var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .notDetermined {
+            status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        }
+        return status == .authorized || status == .limited
+    }
+
+    private static func normalizeModel(_ raw: String) -> String {
+        raw.replacingOccurrences(
+            of: #"^FUJIFILM\s+"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        .replacingOccurrences(of: " ", with: "")
+        .uppercased()
+    }
+
+    private static func startOfDay(_ day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    private static func assetResources(for asset: PHAsset) -> [PHAssetResource] {
+        PHAssetResource.assetResources(for: asset).filter {
+            [.photo, .alternatePhoto, .fullSizePhoto].contains($0.type)
+        }
+    }
+
+    func list(hint: ListHint) async throws -> [ImportItem] {
+        guard await Self.authorize() else {
+            #if os(macOS)
+            throw ImportError.notAuthorized("No access to the Photos library. Allow it in System Settings › Privacy & Security › Photos.")
+            #else
+            throw ImportError.notAuthorized("No access to the Photos library. Allow it in Settings › Privacy › Photos.")
+            #endif
+        }
+        try Task.checkCancellation()
+
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        if let since = hint.since, let start = Self.startOfDay(since) {
+            options.predicate = NSPredicate(format: "creationDate >= %@", start as NSDate)
+        }
+
+        // 1. Track all image assets inside any user album named "Koma" (case-insensitive).
+        var komaAssetIDs: Set<String> = []
+        var komaAssets: [PHAsset] = []
+        let albums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+        albums.enumerateObjects { collection, _, stop in
+            if Task.isCancelled { stop.pointee = true; return }
+            guard let title = collection.localizedTitle,
+                  title.compare("Koma", options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else {
+                return
+            }
+            let inAlbum = PHAsset.fetchAssets(in: collection, options: options)
+            inAlbum.enumerateObjects { asset, _, assetStop in
+                if Task.isCancelled { assetStop.pointee = true; return }
+                guard asset.mediaType == .image else { return }
+                if komaAssetIDs.insert(asset.localIdentifier).inserted {
+                    komaAssets.append(asset)
+                }
+            }
+        }
+        try Task.checkCancellation()
+
+        // 2. Enumerate the Photos library newest-first, deduplicating resources across library and Koma album.
+        var candidates: [(asset: PHAsset, resource: PHAssetResource, inKomaAlbum: Bool)] = []
+        var seenResourceIDs: Set<String> = []
+
+        func appendResources(from asset: PHAsset, inKomaAlbum: Bool) {
+            for r in Self.assetResources(for: asset) {
+                guard deepScan || inKomaAlbum || PhotoLibrarySource.looksFujifilm(r.originalFilename) else {
+                    continue
+                }
+                let id = "photos:\(asset.localIdentifier):\(r.type.rawValue)"
+                if seenResourceIDs.insert(id).inserted {
+                    candidates.append((asset, r, inKomaAlbum))
+                }
+            }
+        }
+
+        let libraryAssets = PHAsset.fetchAssets(with: .image, options: options)
+        libraryAssets.enumerateObjects { asset, _, stop in
+            if Task.isCancelled { stop.pointee = true; return }
+            appendResources(from: asset, inKomaAlbum: komaAssetIDs.contains(asset.localIdentifier))
+        }
+        for asset in komaAssets {
+            if Task.isCancelled { break }
+            appendResources(from: asset, inKomaAlbum: true)
+        }
+        try Task.checkCancellation()
+
+        log("Photos: \(libraryAssets.count) images, \(komaAssetIDs.count) in Koma album, \(candidates.count) candidates")
+
+        let maxCount = hint.last.flatMap { $0 > 0 ? $0 : nil }
+        var out: [ImportItem] = []
+
+        for (asset, resource, inKomaAlbum) in candidates {
+            try Task.checkCancellation()
+            if let maxCount, out.count >= maxCount { break }
+
+            let head = await Self.head(of: resource, bytes: 65_536)
+            try Task.checkCancellation()
+
+            let isRAF = resource.originalFilename.uppercased().hasSuffix(".RAF")
+            let exif: ExifInfo? = {
+                guard let head else { return nil }
+                if let parsed = ExifReader.read(head) { return parsed }
+                if isRAF, let range = ExifReader.rafEmbeddedJPEG(head), range.lowerBound < head.count {
+                    return ExifReader.read(Data(head[range.lowerBound..<min(range.upperBound, head.count)]))
+                }
+                return nil
+            }()
+
+            let matchesModel: Bool = {
+                guard let modelFilter else { return true }
+                guard let model = exif?.model else { return false }
+                return Self.normalizeModel(model) == modelFilter
+            }()
+
+            guard inKomaAlbum || isRAF || (exif?.isFujifilm == true && matchesModel) else {
+                continue
+            }
+
+            let id = "photos:\(asset.localIdentifier):\(resource.type.rawValue)"
+            lock.withLock { resources[id] = resource }
+            let captured = exif?.captured ?? asset.creationDate.map { CaptureTime(date: $0) }
+            out.append(
+                ImportItem(
+                    id: id,
+                    name: resource.originalFilename,
+                    size: nil,
+                    captured: captured,
+                    camera: exif?.model ?? modelFilter
+                )
+            )
+        }
+
+        let scopeLabel = modelFilter ?? "Fujifilm"
+        log("Photos: \(out.count) matching \(scopeLabel) files")
+        return out
+    }
+
+    func thumbnail(for item: ImportItem) async throws -> Data? {
+        guard let r = resource(item), let head = await Self.head(of: r, bytes: 65_536) else { return nil }
+        if let thumb = ExifReader.read(head)?.thumbnail { return thumb }
+        if item.name.uppercased().hasSuffix(".RAF"),
+           let range = ExifReader.rafEmbeddedJPEG(head),
+           range.lowerBound < head.count {
+            return ExifReader.read(Data(head[range.lowerBound..<min(range.upperBound, head.count)]))?.thumbnail
+        }
+        return nil
+    }
+
+    func read(_ item: ImportItem, offset: Int, length: Int) async throws -> Data? {
+        guard offset == 0, let r = resource(item) else { return nil }
+        return await Self.head(of: r, bytes: length)
+    }
+
+    func download(_ item: ImportItem, to destination: URL, progress: @escaping @Sendable (Int, Int?) -> Void) async throws -> Int {
+        guard let r = resource(item) else {
+            throw ImportError.invalid("\(item.name) isn't in this listing")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        try await PHAssetResourceManager.default().writeData(for: r, toFile: destination, options: opts)
+        let size = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.intValue ?? 0
+        progress(size, size)
+        return size
+    }
+
+    func close() async {}
+
+    private func resource(_ item: ImportItem) -> PHAssetResource? {
+        lock.withLock { resources[item.id] }
+    }
+
+    /// Streams only the first `bytes` of a resource (downloading from iCloud if needed), cancelling once reached.
+    private static func head(of resource: PHAssetResource, bytes: Int) async -> Data? {
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        let manager = PHAssetResourceManager.default()
+        let acc = PhotoHeadAccumulator(limit: bytes)
+        let cancellation = PhotoDataRequestCancellation()
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+                let requestID = manager.requestData(
+                    for: resource,
+                    options: opts,
+                    dataReceivedHandler: { chunk in
+                        if acc.add(chunk) {
+                            cancellation.cancel(manager: manager)
+                            if let d = acc.finish() {
+                                cont.resume(returning: d.isEmpty ? nil : d)
+                            }
+                        }
+                    },
+                    completionHandler: { _ in
+                        if let d = acc.finish() {
+                            cont.resume(returning: d.isEmpty ? nil : d)
+                        }
+                    }
+                )
+                cancellation.setRequestID(requestID, manager: manager)
+            }
+        } onCancel: {
+            cancellation.cancel(manager: manager)
+        }
+    }
+}
+
+/// Collects streamed chunks up to `limit` and yields them at most once.
+nonisolated private final class PhotoHeadAccumulator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private var done = false
+    private let limit: Int
+
+    init(limit: Int) { self.limit = limit }
+
+    func add(_ chunk: Data) -> Bool {
+        lock.withLock {
+            guard !done else { return false }
+            data.append(chunk)
+            return data.count >= limit
+        }
+    }
+
+    func finish() -> Data? {
+        lock.withLock {
+            guard !done else { return nil }
+            done = true
+            return Data(data.prefix(limit))
+        }
+    }
+}
+
+/// Thread-safe handle for cancelling a `PHAssetResourceManager` data request even if cancelled before return.
+nonisolated private final class PhotoDataRequestCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requestID: PHAssetResourceDataRequestID?
+    private var shouldCancel = false
+
+    func setRequestID(_ id: PHAssetResourceDataRequestID, manager: PHAssetResourceManager) {
+        guard id != PHInvalidAssetResourceDataRequestID else { return }
+        let cancelNow = lock.withLock { () -> Bool in
+            requestID = id
+            return shouldCancel
+        }
+        if cancelNow {
+            manager.cancelDataRequest(id)
+        }
+    }
+
+    func cancel(manager: PHAssetResourceManager) {
+        let id = lock.withLock { () -> PHAssetResourceDataRequestID? in
+            shouldCancel = true
+            return requestID
+        }
+        if let id {
+            manager.cancelDataRequest(id)
+        }
+    }
+}
+#endif

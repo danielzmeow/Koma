@@ -182,7 +182,8 @@ enum KomaTabIcons {
 
     private static func render(_ draw: (CGContext) -> Void) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
-        format.scale = UIScreen.main.scale
+        let scale = UITraitCollection.current.displayScale
+        format.scale = scale > 0 ? scale : 2.0
         format.opaque = false
 
         let renderer = UIGraphicsImageRenderer(size: canvasSize, format: format)

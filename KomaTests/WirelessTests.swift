@@ -716,3 +716,337 @@ private final class JoinGate {
         await withCheckedContinuation { reply = $0 }
     }
 }
+
+extension WirelessTests {
+    @Test func silentCameraExitDisconnectsGalleryAndCleansUp() async throws {
+        let fake = FakeFujiWifiCamera(frames: FakeFujiWifiCamera.sampleCard(jpegBytes: 4096))
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let log = NetworkLog()
+        let timer = TestIdleTimer()
+        let tasks = TestBackgroundTasks()
+        let service = PhotoTransferService(
+            network: log.network(port),
+            idleTimer: timer.controller,
+            backgroundTask: tasks.scheduler,
+            wifiKeepAliveInterval: .milliseconds(25)
+        )
+        defer { service.disconnectCamera() }
+        service.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { service.wifiPhase.isConnected }
+        #expect(timer.isDisabled)
+        #expect(tasks.begins == 0)
+        let item = try #require(service.remoteItems.first)
+        service.loadThumbnailIfNeeded(for: item)
+        try await wait { service.thumbnails[item.id] != nil }
+        service.selectAllRemote()
+
+        fake.stop()
+        try await wait { service.wifiPhase == .idle && log.events == ["join", "leave"] }
+        #expect(!service.isWifiConnected)
+        #expect(service.remoteItems.isEmpty && service.thumbnails.isEmpty && service.selectedItemIDs.isEmpty)
+        #expect(service.wifiCredentials == nil && service.cameraPrompt == nil && service.retryFailed == nil)
+        #expect(service.lastError == nil)
+        #expect(!timer.isDisabled)
+        #expect(tasks.begins == 0 && tasks.activeCount == 0)
+    }
+
+    @Test func keepAliveDoesNotDropDuringInFlightThumbnail() async throws {
+        var behavior = FakeFujiWifiCamera.Behavior()
+        behavior.silentOperations = [PTP.Op.getThumb]
+        let fake = FakeFujiWifiCamera(
+            frames: FakeFujiWifiCamera.sampleCard(todayCount: 1, olderCount: 0, jpegBytes: 4096),
+            behavior: behavior
+        )
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let log = NetworkLog()
+        let timer = TestIdleTimer()
+        let tasks = TestBackgroundTasks()
+        let service = PhotoTransferService(
+            network: log.network(port),
+            idleTimer: timer.controller,
+            backgroundTask: tasks.scheduler,
+            wifiKeepAliveInterval: .milliseconds(20)
+        )
+        defer { service.disconnectCamera() }
+        service.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { service.wifiPhase.isConnected }
+        let item = try #require(service.remoteItems.first)
+        service.loadThumbnailIfNeeded(for: item)
+        try await wait { fake.record.commands.last?.op == PTP.Op.getThumb }
+
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(service.wifiPhase.isConnected)
+        #expect(service.remoteItems.count == 1)
+        #expect(log.events == ["join"])
+
+        service.disconnectCamera()
+        try await wait { !service.isImporting && log.events == ["join", "leave"] }
+        #expect(!timer.isDisabled && tasks.activeCount == 0)
+    }
+
+    @Test func keepAliveSkipsBusyPeriodsAndRequiresConsecutiveMisses() async throws {
+        let fake = FakeFujiWifiCamera(frames: [])
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let log = NetworkLog()
+        let busy = Mutex(false)
+        let probes = Mutex(0)
+        let exits = Mutex(0)
+        let session = CameraWifiSession(
+            network: log.network(port),
+            keepAliveInterval: .milliseconds(15),
+            keepAliveProbe: { _ in
+                let count = probes.withLock { $0 += 1; return $0 }
+                if count == 1 {
+                    // Local work begins while the probe is awaiting the camera.
+                    busy.withLock { $0 = true }
+                    return false
+                }
+                return count == 3
+            }
+        )
+        _ = try await session.open(
+            credentials: .init(ssid: "test"), clientName: "Koma", photoSize: .original,
+            onConnecting: {}, prompt: { _ in }
+        )
+        session.startKeepAlive(
+            isBusy: { busy.withLock { $0 } },
+            onRemoteExit: { exits.withLock { $0 += 1 } }
+        )
+        try await wait { probes.withLock { $0 } == 1 }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(exits.withLock { $0 } == 0)
+        #expect(probes.withLock { $0 } == 1)
+
+        busy.withLock { $0 = false }
+        try await wait { probes.withLock { $0 } >= 3 }
+        #expect(exits.withLock { $0 } == 0)
+        try await wait { exits.withLock { $0 } == 1 }
+        #expect(probes.withLock { $0 } == 5)
+        await session.close()
+        #expect(log.events == ["join", "leave"])
+        #expect(session.camera == nil)
+    }
+
+    @Test func wifiIdleTimerIsHeldAndRestoredOnEveryExit() async throws {
+        let gate = JoinGate()
+        let joinTimer = TestIdleTimer()
+        let joining = PhotoTransferService(
+            network: .init(
+                transport: .init(host: "127.0.0.1", port: 1, initAttempts: 1),
+                join: { _ in await gate.join() },
+                leave: { ssid in gate.left.withLock { $0.append(ssid) } }
+            ),
+            idleTimer: joinTimer.controller
+        )
+        defer { joining.disconnectCamera() }
+        joining.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { gate.reply != nil }
+        #expect(joinTimer.isDisabled)
+        joining.cancelActiveOperation()
+        #expect(!joinTimer.isDisabled)
+        gate.reply?.resume()
+        try await wait { gate.left.withLock { $0 } == ["test"] }
+
+        let fake = FakeFujiWifiCamera(frames: FakeFujiWifiCamera.sampleCard(jpegBytes: 1024))
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let log = NetworkLog()
+        let timer = TestIdleTimer()
+        let service = PhotoTransferService(network: log.network(port), idleTimer: timer.controller)
+        defer { service.disconnectCamera() }
+        service.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { service.wifiPhase.isConnected }
+        #expect(timer.isDisabled)
+
+        service.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        #expect(timer.isDisabled)
+        try await wait { service.wifiPhase.isConnected && log.events == ["join", "leave", "join"] }
+        service.disconnectCamera()
+        #expect(!timer.isDisabled)
+        try await wait { log.events == ["join", "leave", "join", "leave"] }
+
+        let preDisabled = TestIdleTimer(isDisabled: true)
+        let preserved = PhotoTransferService(network: log.network(port), idleTimer: preDisabled.controller)
+        defer { preserved.disconnectCamera() }
+        preserved.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { preserved.wifiPhase.isConnected }
+        #expect(preDisabled.isDisabled)
+        preserved.disconnectCamera()
+        #expect(preDisabled.isDisabled)
+
+        var behavior = FakeFujiWifiCamera.Behavior()
+        behavior.wrongInitGUID = true
+        let failing = FakeFujiWifiCamera(frames: [], behavior: behavior)
+        let failPort = try await failing.start()
+        defer { failing.stop() }
+        let failLog = NetworkLog()
+        let failTimer = TestIdleTimer()
+        let failed = PhotoTransferService(network: failLog.network(failPort), idleTimer: failTimer.controller)
+        defer { failed.disconnectCamera() }
+        failed.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { failLog.events == ["join", "leave"] }
+        guard case .failed = failed.wifiPhase else {
+            Issue.record("Expected gallery failure")
+            return
+        }
+        #expect(!failTimer.isDisabled)
+    }
+
+    @Test func wifiImportBackgroundTaskBalancesCompletionExpirationAndCancel() async throws {
+        let fake = FakeFujiWifiCamera(frames: [])
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let tasks = TestBackgroundTasks()
+        let timer = TestIdleTimer()
+        let service = PhotoTransferService(
+            network: .init(
+                transport: .init(host: "127.0.0.1", port: port, initAttempts: 1),
+                join: { _ in }, leave: { _ in }
+            ),
+            idleTimer: timer.controller,
+            backgroundTask: tasks.scheduler,
+            wifiKeepAliveInterval: .seconds(30)
+        )
+        defer { service.disconnectCamera() }
+        service.connectWifi(.manual(nil, clientName: "Koma"))
+        try await wait { service.wifiPhase.isConnected }
+        #expect(tasks.begins == 0)
+        service.importNew(todayOnly: false)
+        try await wait { !service.isImporting && service.lastSummary != nil }
+        #expect(tasks.begins == 1 && tasks.ends.count == 1 && tasks.activeCount == 0)
+
+        var behavior = FakeFujiWifiCamera.Behavior()
+        behavior.silentOperations = [PTP.Op.getPartialObject]
+        let stuck = FakeFujiWifiCamera(
+            frames: FakeFujiWifiCamera.sampleCard(todayCount: 1, olderCount: 0, jpegBytes: 4096),
+            behavior: behavior
+        )
+        let stuckPort = try await stuck.start()
+        defer { stuck.stop() }
+        let expiredTasks = TestBackgroundTasks()
+        let expiredTimer = TestIdleTimer()
+        let expiring = PhotoTransferService(
+            network: .init(
+                transport: .init(host: "127.0.0.1", port: stuckPort, initAttempts: 1),
+                join: { _ in }, leave: { _ in }
+            ),
+            idleTimer: expiredTimer.controller,
+            backgroundTask: expiredTasks.scheduler,
+            wifiKeepAliveInterval: .seconds(30)
+        )
+        defer { expiring.disconnectCamera() }
+        expiring.connectWifi(.manual(nil, clientName: "Koma"))
+        try await wait { expiring.wifiPhase.isConnected }
+        expiring.importNew(todayOnly: false)
+        try await wait { expiredTasks.begins == 1 }
+        #expect(expiring.isImporting)
+        expiredTasks.expireLatest()
+        try await wait { !expiring.isImporting }
+        #expect(expiredTasks.begins == 1 && expiredTasks.ends.count == 1 && expiredTasks.activeCount == 0)
+        expiring.disconnectCamera()
+
+        let cancelTasks = TestBackgroundTasks()
+        let cancelTimer = TestIdleTimer()
+        let cancelling = PhotoTransferService(
+            network: .init(
+                transport: .init(host: "127.0.0.1", port: stuckPort, initAttempts: 1),
+                join: { _ in }, leave: { _ in }
+            ),
+            idleTimer: cancelTimer.controller,
+            backgroundTask: cancelTasks.scheduler,
+            wifiKeepAliveInterval: .seconds(30)
+        )
+        defer { cancelling.disconnectCamera() }
+        cancelling.connectWifi(.manual(nil, clientName: "Koma"))
+        try await wait { cancelling.wifiPhase.isConnected }
+        cancelling.importNew(todayOnly: false)
+        try await wait { cancelTasks.begins == 1 }
+        cancelling.disconnectCamera()
+        #expect(cancelTasks.ends.count == 1 && cancelTasks.activeCount == 0)
+        try await wait { !cancelling.isImporting }
+        #expect(cancelTasks.ends.count == 1 && cancelTasks.activeCount == 0)
+    }
+
+    @Test func injectedRemoteExitClosesAndLeavesBeforeSameSSIDRetry() async throws {
+        let fake = FakeFujiWifiCamera(frames: FakeFujiWifiCamera.sampleCard(jpegBytes: 1024))
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let log = NetworkLog()
+        let timer = TestIdleTimer()
+        let tasks = TestBackgroundTasks()
+        let probeAlive = Mutex(true)
+        let service = PhotoTransferService(
+            network: log.network(port),
+            idleTimer: timer.controller,
+            backgroundTask: tasks.scheduler,
+            wifiKeepAliveInterval: .milliseconds(20),
+            wifiKeepAliveProbe: { _ in probeAlive.withLock { $0 } }
+        )
+        defer { service.disconnectCamera() }
+        service.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { service.wifiPhase.isConnected }
+        probeAlive.withLock { $0 = false }
+        try await wait { service.wifiPhase == .idle && log.events == ["join", "leave"] }
+        #expect(fake.record.goodbyes == 1)
+        #expect(service.remoteItems.isEmpty && !service.isWifiConnected)
+        #expect(!timer.isDisabled)
+
+        probeAlive.withLock { $0 = true }
+        service.connectWifi(.manual(.init(ssid: "test"), clientName: "Koma"))
+        try await wait { service.wifiPhase.isConnected }
+        #expect(log.events == ["join", "leave", "join"])
+        #expect(timer.isDisabled)
+        service.disconnectCamera()
+        try await wait { log.events == ["join", "leave", "join", "leave"] }
+        #expect(!timer.isDisabled)
+    }
+}
+
+@MainActor
+private final class TestIdleTimer {
+    var isDisabled: Bool
+
+    init(isDisabled: Bool = false) {
+        self.isDisabled = isDisabled
+    }
+
+    var controller: WifiIdleTimer {
+        WifiIdleTimer(
+            isDisabled: { [weak self] in self?.isDisabled ?? false },
+            setDisabled: { [weak self] value in self?.isDisabled = value }
+        )
+    }
+}
+
+@MainActor
+private final class TestBackgroundTasks {
+    private(set) var begins = 0
+    private(set) var ends: [AnyHashable] = []
+    private var expirations: [WifiBackgroundExpiration] = []
+    private var nextID = 0
+
+    var activeCount: Int { begins - ends.count }
+
+    var scheduler: WifiBackgroundTask {
+        WifiBackgroundTask(
+            begin: { [weak self] expiration in
+                guard let self else { return AnyHashable(-1) }
+                self.begins += 1
+                self.nextID += 1
+                let token = AnyHashable(self.nextID)
+                self.expirations.append(expiration)
+                return token
+            },
+            end: { [weak self] token in
+                self?.ends.append(token)
+            }
+        )
+    }
+
+    func expireLatest() {
+        expirations.last?()
+    }
+}

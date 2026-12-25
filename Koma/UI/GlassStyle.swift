@@ -8,79 +8,142 @@
 //
 
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+typealias KomaPlatformColor = UIColor
+#else
+import AppKit
+typealias KomaPlatformColor = NSColor
+#endif
+
+private func komaRGB(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) -> KomaPlatformColor {
+    #if canImport(UIKit)
+    UIColor(red: red, green: green, blue: blue, alpha: alpha)
+    #else
+    NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+    #endif
+}
+
+private func komaWhite(_ white: CGFloat, _ alpha: CGFloat = 1) -> KomaPlatformColor {
+    #if canImport(UIKit)
+    UIColor(white: white, alpha: alpha)
+    #else
+    NSColor(srgbRed: white, green: white, blue: white, alpha: alpha)
+    #endif
+}
 
 extension Color {
-    static func komaAdaptive(light: UIColor, dark: UIColor) -> Color {
+    static func komaAdaptive(light: KomaPlatformColor, dark: KomaPlatformColor) -> Color {
+        #if canImport(UIKit)
         Color(UIColor { traits in
             traits.userInterfaceStyle == .dark ? dark : light
         })
+        #else
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        })
+        #endif
     }
 
     static let komaCanvas = komaAdaptive(
-        light: UIColor(red: 0.94, green: 0.945, blue: 0.96, alpha: 1),
-        dark: UIColor(red: 0.055, green: 0.058, blue: 0.068, alpha: 1)
+        light: komaRGB(0.94, 0.945, 0.96),
+        dark: komaRGB(0.055, 0.058, 0.068)
     )
 
     static let komaCanvasAccent = komaAdaptive(
-        light: UIColor(red: 0.87, green: 0.89, blue: 0.93, alpha: 0.55),
-        dark: UIColor(red: 0.14, green: 0.16, blue: 0.20, alpha: 0.48)
+        light: komaRGB(0.87, 0.89, 0.93, 0.55),
+        dark: komaRGB(0.14, 0.16, 0.20, 0.48)
     )
 
     static let komaSurface = komaAdaptive(
-        light: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1),
-        dark: UIColor(red: 0.11, green: 0.11, blue: 0.125, alpha: 1)
+        light: komaRGB(1.0, 1.0, 1.0),
+        dark: komaRGB(0.11, 0.11, 0.125)
     )
 
     static let komaSubtleFill = komaAdaptive(
-        light: UIColor(white: 0.0, alpha: 0.045),
-        dark: UIColor(white: 1.0, alpha: 0.06)
+        light: komaWhite(0.0, 0.045),
+        dark: komaWhite(1.0, 0.06)
     )
 
     static let komaHairline = komaAdaptive(
-        light: UIColor(white: 0.0, alpha: 0.09),
-        dark: UIColor(white: 1.0, alpha: 0.11)
+        light: komaWhite(0.0, 0.09),
+        dark: komaWhite(1.0, 0.11)
     )
 
     static let komaPrimaryButtonBg = komaAdaptive(
-        light: UIColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1),
-        dark: UIColor.white
+        light: komaRGB(0.08, 0.08, 0.09),
+        dark: komaWhite(1.0)
     )
     static let komaPrimaryButtonFg = komaAdaptive(
-        light: UIColor.white,
-        dark: UIColor.black
+        light: komaWhite(1.0),
+        dark: komaWhite(0.0)
     )
 
     static let komaActive = komaAdaptive(
-        light: UIColor(red: 0.10, green: 0.64, blue: 0.36, alpha: 1),
-        dark: UIColor(red: 0.24, green: 0.84, blue: 0.50, alpha: 1)
+        light: komaRGB(0.10, 0.64, 0.36),
+        dark: komaRGB(0.24, 0.84, 0.50)
     )
 
     static let komaWaiting = komaAdaptive(
-        light: UIColor(red: 0.84, green: 0.48, blue: 0.04, alpha: 1),
-        dark: UIColor(red: 0.96, green: 0.68, blue: 0.24, alpha: 1)
+        light: komaRGB(0.84, 0.48, 0.04),
+        dark: komaRGB(0.96, 0.68, 0.24)
     )
 
     static let komaAlert = komaAdaptive(
-        light: UIColor(red: 0.84, green: 0.20, blue: 0.20, alpha: 1),
-        dark: UIColor(red: 0.96, green: 0.36, blue: 0.36, alpha: 1)
+        light: komaRGB(0.84, 0.20, 0.20),
+        dark: komaRGB(0.96, 0.36, 0.36)
     )
+}
+
+// MARK: - Layout Environment
+
+private struct KomaIsInSplitViewKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var komaIsInSplitView: Bool {
+        get { self[KomaIsInSplitViewKey.self] }
+        set { self[KomaIsInSplitViewKey.self] = newValue }
+    }
 }
 
 // MARK: - Liquid Glass Modifiers & Containers
 
-extension View {
-    @ViewBuilder
-    func komaCard(cornerRadius: CGFloat = 16, padding: CGFloat = 18, bordered: Bool = true) -> some View {
+private struct KomaCardModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    let cornerRadius: CGFloat
+    let padding: CGFloat
+    let bordered: Bool
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        let shape = RoundedRectangle(cornerRadius: min(cornerRadius, 12), style: .continuous)
+        let shadowColor = colorScheme == .dark ? Color.clear : Color.black.opacity(0.04)
+        let shadowRadius: CGFloat = 6
+        let shadowY: CGFloat = 2
+        #else
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        self.padding(padding)
+        let shadowColor = Color.black.opacity(0.05)
+        let shadowRadius: CGFloat = 10
+        let shadowY: CGFloat = 4
+        #endif
+
+        content
+            .padding(padding)
             .background(Color.komaSurface, in: shape)
             .overlay {
                 if bordered {
                     shape.strokeBorder(Color.komaHairline, lineWidth: 1)
                 }
             }
-            .shadow(color: Color.black.opacity(0.05), radius: 10, y: 4)
+            .shadow(color: shadowColor, radius: shadowRadius, y: shadowY)
+    }
+}
+
+extension View {
+    func komaCard(cornerRadius: CGFloat = 16, padding: CGFloat = 18, bordered: Bool = true) -> some View {
+        modifier(KomaCardModifier(cornerRadius: cornerRadius, padding: padding, bordered: bordered))
     }
 
     @ViewBuilder
@@ -89,7 +152,7 @@ extension View {
         tint: Color? = nil,
         interactive: Bool = false
     ) -> some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             // Keep tinted glass softly translucent so colored foreground text/icons
             // remain crisp and legible instead of turning opaque.
             let base: Glass = tint.map { .regular.tint($0.opacity(0.16)) } ?? .regular
@@ -138,7 +201,7 @@ struct KomaGlassContainer<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             GlassEffectContainer(spacing: spacing) {
                 content()
             }
@@ -220,7 +283,7 @@ struct GlassButtonStyle: ButtonStyle {
             .foregroundStyle(prominent ? Color.komaPrimaryButtonFg : Color.primary)
 
         Group {
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, macOS 26.0, *) {
                 if prominent {
                     label
                         .background(Color.komaPrimaryButtonBg, in: shape)
@@ -248,6 +311,10 @@ struct GlassButtonStyle: ButtonStyle {
 
 struct KomaBackground: View {
     var body: some View {
+        #if os(macOS)
+        Color(nsColor: .windowBackgroundColor)
+            .ignoresSafeArea()
+        #else
         ZStack {
             Color.komaCanvas
             RadialGradient(
@@ -264,6 +331,7 @@ struct KomaBackground: View {
             )
         }
         .ignoresSafeArea()
+        #endif
     }
 }
 
