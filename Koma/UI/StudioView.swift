@@ -647,12 +647,32 @@ struct RecipesWorkspaceView: View {
 
                     // Film Recipes Header + Filters + 2-Column Grid
                     VStack(alignment: .leading, spacing: 11) {
-                        HStack {
+                        HStack(spacing: 8) {
                             Text("FILM RECIPES")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .tracking(1.2)
                                 .foregroundStyle(.secondary)
                             Spacer()
+                            if studio.isICloudSyncEnabled {
+                                Button {
+                                    studio.syncRecipesNow()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if studio.recipeSyncStatus.isSyncing {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                        } else {
+                                            Image(systemName: studio.recipeSyncStatus.symbolName)
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                        }
+                                        Text(studio.recipeSyncStatus.shortStatusText)
+                                            .font(.system(size: 10.5, weight: .medium))
+                                    }
+                                    .foregroundStyle(studio.recipeSyncStatus.isWarning ? Color.komaWaiting : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(studio.recipeSyncStatus.isSyncing)
+                            }
                             Text("\(visibleRecipes.count)")
                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.tertiary)

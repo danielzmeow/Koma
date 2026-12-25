@@ -15,6 +15,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         AppModel.shared.boot()
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            application.registerForRemoteNotifications()
+        }
         return true
     }
 

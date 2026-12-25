@@ -11,7 +11,7 @@ import FujiKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct RecipeNote: Codable {
+nonisolated struct RecipeNote: Codable, Equatable, Sendable {
     var favorite = false
     var category = ""
     var cover: Data?

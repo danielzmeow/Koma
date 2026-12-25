@@ -109,6 +109,9 @@ struct SettingsView: View {
                 .tint(.indigo)
             }
 
+            // MARK: - iCloud
+            iCloudSyncSection
+
             // MARK: - Appearance
             appearanceSection
 
@@ -263,6 +266,9 @@ struct SettingsView: View {
                     }
                 }
 
+                // MARK: - iCloud
+                iCloudSyncSection
+
                 // MARK: - Appearance
                 appearanceSection
 
@@ -294,6 +300,42 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(KomaBackground())
             .komaNavTitle("Settings")
+    }
+
+    private var iCloudSyncSection: some View {
+        Section("iCloud") {
+            Toggle(isOn: Binding(
+                get: { model.studio.isICloudSyncEnabled },
+                set: { model.studio.setICloudSyncEnabled($0) }
+            )) {
+                HStack(spacing: 12) {
+                    SettingsIconBadge(icon: "icloud.fill", color: .blue)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("Recipe Sync")
+                        Text(model.studio.recipeSyncStatus.shortStatusText)
+                            .font(.caption)
+                            .foregroundStyle(model.studio.recipeSyncStatus.isWarning ? Color.komaWaiting : .secondary)
+                    }
+                }
+            }
+            .tint(.green)
+
+            if model.studio.isICloudSyncEnabled {
+                Button {
+                    model.studio.syncRecipesNow()
+                } label: {
+                    HStack {
+                        SettingsRowLabel(title: "Sync Now", icon: "arrow.clockwise.icloud.fill", color: .blue)
+                        Spacer()
+                        if model.studio.recipeSyncStatus.isSyncing {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(model.studio.recipeSyncStatus.isSyncing)
+            }
+        }
     }
 
     private var appearanceSection: some View {

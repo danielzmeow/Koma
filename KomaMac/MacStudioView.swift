@@ -217,6 +217,29 @@ struct MacRecipesView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        if studio.isICloudSyncEnabled {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    studio.syncRecipesNow()
+                } label: {
+                    HStack(spacing: 5) {
+                        if studio.recipeSyncStatus.isSyncing {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: studio.recipeSyncStatus.symbolName)
+                                .foregroundStyle(studio.recipeSyncStatus.isWarning ? Color.komaWaiting : .secondary)
+                        }
+                        Text(studio.recipeSyncStatus.shortStatusText)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(studio.recipeSyncStatus.isWarning ? Color.komaWaiting : .secondary)
+                    }
+                }
+                .disabled(studio.recipeSyncStatus.isSyncing)
+                .help(studio.recipeSyncStatus.shortStatusText)
+            }
+        }
+
         ToolbarItemGroup(placement: .primaryAction) {
             if studio.isConnectingUSB {
                 Button {

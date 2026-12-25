@@ -66,6 +66,9 @@ struct KomaMacApp: App {
             MacRootView(transfer: transfer, studio: studio, commands: commands)
                 .frame(minWidth: 960, minHeight: 620)
                 .containerBackground(Color.komaMacCanvas, for: .window)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    studio.handleAppDidBecomeActive()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     transfer.cancelActiveOperation()
                     transfer.disconnectCamera()
@@ -155,7 +158,7 @@ struct KomaMacApp: App {
         }
 
         Settings {
-            MacSettingsView(transfer: transfer)
+            MacSettingsView(transfer: transfer, studio: studio)
                 .containerBackground(Color.komaMacCanvas, for: .window)
         }
     }
@@ -164,6 +167,9 @@ struct KomaMacApp: App {
 final class MacAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         MacAppIcon.applySaved()
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            NSApplication.shared.registerForRemoteNotifications()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

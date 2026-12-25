@@ -107,6 +107,7 @@ typealias MacOptionsView = MacSettingsView
 
 struct MacSettingsView: View {
     @ObservedObject var transfer: PhotoTransferService
+    @ObservedObject var studio: CameraStudioService
     @State private var selectedIcon: MacAppIcon = .saved
     @State private var confirmingClearHistory = false
     @State private var statusMessage: String?
@@ -184,6 +185,34 @@ struct MacSettingsView: View {
                 Text("Applies to Photos Library scans, camera listings, and folder imports. Choose All Photos to scan your entire Apple Photos Library.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("iCloud") {
+                Toggle("Recipe Sync", isOn: Binding(
+                    get: { studio.isICloudSyncEnabled },
+                    set: { studio.setICloudSyncEnabled($0) }
+                ))
+
+                if studio.isICloudSyncEnabled {
+                    HStack(spacing: 8) {
+                        if studio.recipeSyncStatus.isSyncing {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: studio.recipeSyncStatus.symbolName)
+                                .foregroundStyle(studio.recipeSyncStatus.isWarning ? Color.komaWaiting : Color.komaActive)
+                        }
+                        Text(studio.recipeSyncStatus.shortStatusText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Sync Now") {
+                            studio.syncRecipesNow()
+                        }
+                        .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
+                        .disabled(studio.recipeSyncStatus.isSyncing)
+                    }
+                }
             }
 
             Section("Library") {

@@ -55,13 +55,6 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		BF67757B2FD1239100A608D3 /* Exceptions for "KomaLiveActivity" folder in "KomaLiveActivityExtension" target */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				Info.plist,
-			);
-			target = BF6775672FD1238F00A608D3 /* KomaLiveActivityExtension */;
-		};
 		A1F000082FD2000100A608D3 /* Exceptions for "Koma" folder in "KomaMac" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
@@ -73,6 +66,8 @@
 				Models/RecipeModels.swift,
 				Services/FujiKit/CameraStudioService.swift,
 				Services/FujiKit/PhotoTransferService.swift,
+				Services/RecipeCloudSyncService.swift,
+				Services/RecipeSyncStore.swift,
 				UI/FilmEmulsionStyle.swift,
 				UI/GlassStyle.swift,
 				UI/PhotoInspectorView.swift,
@@ -81,6 +76,13 @@
 				UI/TransferComponents.swift,
 			);
 			target = A1F0000A2FD2000100A608D3 /* KomaMac */;
+		};
+		BF67757B2FD1239100A608D3 /* Exceptions for "KomaLiveActivity" folder in "KomaLiveActivityExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = BF6775672FD1238F00A608D3 /* KomaLiveActivityExtension */;
 		};
 		BF6775802FD1239100A608D3 /* Exceptions for "Koma" folder in "KomaLiveActivityExtension" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
@@ -123,19 +125,19 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		BF67750B2FD11BD200A608D3 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A1F000032FD2000100A608D3 /* FujiKit in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		A1F0000B2FD2000100A608D3 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				A1F000052FD2000100A608D3 /* FujiKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BF67750B2FD11BD200A608D3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1F000032FD2000100A608D3 /* FujiKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -186,6 +188,29 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		A1F0000A2FD2000100A608D3 /* KomaMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1F0000D2FD2000100A608D3 /* Build configuration list for PBXNativeTarget "KomaMac" */;
+			buildPhases = (
+				A1F0000C2FD2000100A608D3 /* Sources */,
+				A1F0000B2FD2000100A608D3 /* Frameworks */,
+				A1F0000E2FD2000100A608D3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A1F000092FD2000100A608D3 /* KomaMac */,
+			);
+			name = KomaMac;
+			packageProductDependencies = (
+				A1F000042FD2000100A608D3 /* FujiKit */,
+			);
+			productName = KomaMac;
+			productReference = A1F000072FD2000100A608D3 /* KomaMac.app */;
+			productType = "com.apple.product-type.application";
+		};
 		BA1100062FD2000100A608D3 /* KomaTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = BA1100072FD2000100A608D3 /* Build configuration list for PBXNativeTarget "KomaTests" */;
@@ -228,29 +253,6 @@
 			);
 			productName = Koma;
 			productReference = BF67750E2FD11BD200A608D3 /* Koma.app */;
-			productType = "com.apple.product-type.application";
-		};
-		A1F0000A2FD2000100A608D3 /* KomaMac */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = A1F0000D2FD2000100A608D3 /* Build configuration list for PBXNativeTarget "KomaMac" */;
-			buildPhases = (
-				A1F0000C2FD2000100A608D3 /* Sources */,
-				A1F0000B2FD2000100A608D3 /* Frameworks */,
-				A1F0000E2FD2000100A608D3 /* Resources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-			);
-			fileSystemSynchronizedGroups = (
-				A1F000092FD2000100A608D3 /* KomaMac */,
-			);
-			name = KomaMac;
-			packageProductDependencies = (
-				A1F000042FD2000100A608D3 /* FujiKit */,
-			);
-			productName = KomaMac;
-			productReference = A1F000072FD2000100A608D3 /* KomaMac.app */;
 			productType = "com.apple.product-type.application";
 		};
 		BF6775672FD1238F00A608D3 /* KomaLiveActivityExtension */ = {
@@ -320,6 +322,13 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		A1F0000E2FD2000100A608D3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		BF67750C2FD11BD200A608D3 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -337,13 +346,6 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		BA1100052FD2000100A608D3 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		A1F0000C2FD2000100A608D3 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -351,8 +353,8 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A1F0000E2FD2000100A608D3 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
+		BA1100052FD2000100A608D3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 			);
@@ -388,6 +390,76 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		A1F0000F2FD2000100A608D3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = KomaMac/KomaMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = QN8MW3A2QD;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Koma;
+				INFOPLIST_KEY_CFBundleName = Koma;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Koma saves imported and converted Fujifilm photographs to your Photos library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Koma reads Fujifilm photographs from your Photos library to inspect film simulations, recipes, and shooting statistics.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = net.danielz.Koma.mac;
+				PRODUCT_NAME = KomaMac;
+				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A1F000102FD2000100A608D3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = KomaMac/KomaMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = QN8MW3A2QD;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Koma;
+				INFOPLIST_KEY_CFBundleName = Koma;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Koma saves imported and converted Fujifilm photographs to your Photos library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Koma reads Fujifilm photographs from your Photos library to inspect film simulations, recipes, and shooting statistics.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = net.danielz.Koma.mac;
+				PRODUCT_NAME = KomaMac;
+				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 		BA1100082FD2000100A608D3 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -537,76 +609,6 @@
 			};
 			name = Release;
 		};
-		A1F0000F2FD2000100A608D3 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = KomaMac/KomaMac.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = QN8MW3A2QD;
-				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_PREVIEWS = YES;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Koma;
-				INFOPLIST_KEY_CFBundleName = Koma;
-				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Koma saves imported and converted Fujifilm photographs to your Photos library.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Koma reads Fujifilm photographs from your Photos library to inspect film simulations, recipes, and shooting statistics.";
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = net.danielz.Koma.mac;
-				PRODUCT_NAME = KomaMac;
-				SDKROOT = macosx;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-			};
-			name = Debug;
-		};
-		A1F000102FD2000100A608D3 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = KomaMac/KomaMac.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = QN8MW3A2QD;
-				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_PREVIEWS = YES;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Koma;
-				INFOPLIST_KEY_CFBundleName = Koma;
-				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Koma saves imported and converted Fujifilm photographs to your Photos library.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Koma reads Fujifilm photographs from your Photos library to inspect film simulations, recipes, and shooting statistics.";
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = net.danielz.Koma.mac;
-				PRODUCT_NAME = KomaMac;
-				SDKROOT = macosx;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-			};
-			name = Release;
-		};
 		BF67751A2FD11BD300A608D3 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -750,6 +752,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		A1F0000D2FD2000100A608D3 /* Build configuration list for PBXNativeTarget "KomaMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1F0000F2FD2000100A608D3 /* Debug */,
+				A1F000102FD2000100A608D3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		BA1100072FD2000100A608D3 /* Build configuration list for PBXNativeTarget "KomaTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -764,15 +775,6 @@
 			buildConfigurations = (
 				BF6775172FD11BD300A608D3 /* Debug */,
 				BF6775182FD11BD300A608D3 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		A1F0000D2FD2000100A608D3 /* Build configuration list for PBXNativeTarget "KomaMac" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				A1F0000F2FD2000100A608D3 /* Debug */,
-				A1F000102FD2000100A608D3 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
