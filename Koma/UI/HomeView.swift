@@ -23,6 +23,10 @@ struct HomeView: View {
 
     private var paired: PairedCamera? { model.camera.pairedCamera }
     private var state: CameraConnectionState { model.camera.state }
+    private var isGPSUnavailable: Bool { state == .ready && !model.camera.geotagAvailable && !model.isDemoMode }
+    private var effectiveStatusTint: Color {
+        isGPSUnavailable ? .komaWaiting : status.tint
+    }
 
     var body: some View {
         Group {
@@ -61,7 +65,7 @@ struct HomeView: View {
                     CameraModelStageView(
                         pairedCamera: paired,
                         state: state,
-                        accentTint: status.tint
+                        accentTint: effectiveStatusTint
                     )
 
                     Spacer(minLength: 6)
@@ -143,13 +147,13 @@ struct HomeView: View {
                 CameraModelStageView(
                     pairedCamera: paired,
                     state: state,
-                    accentTint: status.tint
+                    accentTint: effectiveStatusTint
                 )
                 .frame(maxWidth: .infinity)
 
                 HStack(spacing: 8) {
                     statusDot
-                    Text(status.title)
+                    Text(isGPSUnavailable ? String(localized: "No GPS") : status.title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                     Spacer()
@@ -167,7 +171,13 @@ struct HomeView: View {
                 banner
             }
 
-            cockpitTelemetryCard
+            if model.camera.requiresManualRetry, let message = model.camera.connectionError {
+                connectionErrorCard(message)
+            } else if isGPSUnavailable {
+                gpsUnavailableCard
+            } else {
+                cockpitTelemetryCard
+            }
 
             cockpitQuickActions
         }
@@ -210,12 +220,6 @@ struct HomeView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-            }
-
-            if let message = model.camera.connectionError, state == .disconnected {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(Color.komaAlert)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -277,7 +281,28 @@ struct HomeView: View {
     @ViewBuilder
     private func cockpitRightMapPane(minHeight: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        if let loc = model.location.location {
+        if isGPSUnavailable {
+            VStack(spacing: 14) {
+                Image(systemName: "location.slash")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(Color.komaWaiting)
+                    .frame(width: 64, height: 64)
+                    .background(Color.komaWaiting.opacity(0.14), in: Circle())
+
+                Text("GPS Sync Unavailable")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+
+                Text("Connected to camera. Turn on Location Data Sync in your camera's Bluetooth settings if supported.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .background(Color.komaSurface, in: shape)
+            .overlay(shape.strokeBorder(Color.komaHairline, lineWidth: 1))
+        } else if let loc = model.location.location {
             GeoMapCanvasView(
                 location: loc,
                 placeName: model.location.placeName,
@@ -341,7 +366,11 @@ struct HomeView: View {
         HStack(spacing: 6) {
             statusDot
             TimelineView(.periodic(from: .now, by: 5)) { context in
-                Text(state == .ready ? model.gpsQuality(at: context.date).label : status.shortTitle)
+                Text(
+                    state == .ready
+                        ? (isGPSUnavailable ? String(localized: "No GPS") : model.gpsQuality(at: context.date).label)
+                        : status.shortTitle
+                )
             }
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(.primary)
@@ -386,14 +415,14 @@ struct HomeView: View {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let dim = Int(ctx.date.timeIntervalSince1970) % 2 == 1
                 Circle()
-                    .fill(status.tint)
+                    .fill(effectiveStatusTint)
                     .frame(width: 8, height: 8)
                     .opacity(dim ? 0.4 : 1)
                     .animation(.easeInOut(duration: 0.55), value: dim)
             }
         } else {
             Circle()
-                .fill(status.tint)
+                .fill(effectiveStatusTint)
                 .frame(width: 8, height: 8)
         }
     }
@@ -451,12 +480,11 @@ struct HomeView: View {
                 if model.camera.geotagAvailable || model.isDemoMode {
                     liveHeroSquareMapCard
                 } else {
-                    Label("GPS unavailable", systemImage: "location.slash")
+                    gpsUnavailableCard
                 }
             case .disconnected:
                 if let message = model.camera.connectionError {
-                    Text(message).font(.footnote).foregroundStyle(Color.komaAlert)
-                    unpairedPanel
+                    connectionErrorCard(message)
                 } else {
                     standbySquareCard
                 }
@@ -470,6 +498,113 @@ struct HomeView: View {
                 unpairedPanel
             }
         }
+    }
+
+    private var gpsUnavailableCard: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "location.slash")
+                .font(.title3)
+                .foregroundStyle(Color.komaWaiting)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("GPS Sync Unavailable")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("Connected to camera. Turn on Location Data Sync in your camera's Bluetooth settings if supported.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .komaCard(cornerRadius: 20, padding: 16)
+    }
+
+    @ViewBuilder
+    private func connectionErrorCard(_ message: String) -> some View {
+        if model.camera.isConnectionErrorDismissed {
+            HStack(spacing: 12) {
+                Button {
+                    model.camera.showConnectionErrorDetails()
+                } label: {
+                    Label("Connection Interrupted", systemImage: "exclamationmark.triangle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.komaAlert)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Show connection details")
+                Button("Retry") { model.retryCameraConnection() }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(Color.komaPrimaryButtonBg)
+                    .foregroundStyle(Color.komaPrimaryButtonFg)
+                    .frame(minHeight: 44)
+            }
+            .komaCard(cornerRadius: 20, padding: 16)
+        } else {
+            expandedConnectionErrorCard(message)
+        }
+    }
+
+    private func expandedConnectionErrorCard(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.komaAlert)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Connection Interrupted")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    model.retryCameraConnection()
+                } label: {
+                    Text("Retry")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.komaPrimaryButtonFg)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    model.camera.dismissConnectionError()
+                } label: {
+                    Text("Dismiss")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.komaHairline, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                showingPairing = true
+            } label: {
+                Text("Pair Another")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .komaCard(cornerRadius: 20, padding: 16)
     }
 
     private var unpairedPanel: some View {
@@ -748,7 +883,7 @@ struct HomeView: View {
     }
 
     private var status: StatusPresentation {
-        StatusPresentation(state, hasCamera: paired != nil)
+        StatusPresentation(state, hasCamera: paired != nil, needsRetry: model.camera.requiresManualRetry)
     }
 }
 
@@ -882,7 +1017,7 @@ private struct StatusPresentation {
     let detail: String
     let tint: Color
 
-    init(_ state: CameraConnectionState, hasCamera: Bool) {
+    init(_ state: CameraConnectionState, hasCamera: Bool, needsRetry: Bool) {
         switch state {
         case .ready:
             title = String(localized: "Tagging Photos")
@@ -900,10 +1035,10 @@ private struct StatusPresentation {
             detail = String(localized: "Negotiating with the camera…")
             tint = .komaWaiting
         case .disconnected:
-            title = String(localized: "Camera Away")
-            shortTitle = String(localized: "Away")
-            detail = String(localized: "Will reconnect automatically when in range")
-            tint = .komaWaiting
+            title = needsRetry ? String(localized: "Connection Interrupted") : String(localized: "Camera Away")
+            shortTitle = needsRetry ? String(localized: "Disconnected") : String(localized: "Away")
+            detail = needsRetry ? String(localized: "Tap Retry to reconnect") : String(localized: "Will reconnect automatically when in range")
+            tint = needsRetry ? .komaAlert : .komaWaiting
         case .paused:
             title = String(localized: "Paused")
             shortTitle = String(localized: "Paused")

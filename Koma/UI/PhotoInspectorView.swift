@@ -267,6 +267,7 @@ struct PhotoInspectorContent: View {
     @State private var previewImage: KomaImage?
     @State private var isLoadingPreview = false
     @State private var copiedSummary = false
+    @State private var copiedResetTask: Task<Void, Never>?
 
     init(
         frame: LocalFrame,
@@ -331,6 +332,11 @@ struct PhotoInspectorContent: View {
         .scrollContentBackground(.hidden)
         .task(id: photo.id) {
             await loadPreview()
+        }
+        .onDisappear {
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+            copiedSummary = false
         }
     }
 
@@ -634,8 +640,10 @@ struct PhotoInspectorContent: View {
         withAnimation(.easeOut(duration: 0.16)) {
             copiedSummary = true
         }
-        Task {
-            try? await Task.sleep(for: .seconds(1.6))
+        copiedResetTask?.cancel()
+        copiedResetTask = Task {
+            try? await Task.sleep(for: KomaTiming.copyFeedbackDuration)
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) {
                 copiedSummary = false
             }

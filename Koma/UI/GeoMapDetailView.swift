@@ -20,6 +20,7 @@ struct GeoMapDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var styleMode: MapStyleMode = .standard
     @State private var copied = false
+    @State private var copiedResetTask: Task<Void, Never>?
     @State private var recenterTrigger = 0
 
     enum MapStyleMode: String, CaseIterable, Identifiable {
@@ -98,6 +99,11 @@ struct GeoMapDetailView: View {
                         Label("Recenter", systemImage: "location.fill")
                     }
                 }
+            }
+            .onDisappear {
+                copiedResetTask?.cancel()
+                copiedResetTask = nil
+                copied = false
             }
         }
     }
@@ -204,8 +210,10 @@ struct GeoMapDetailView: View {
             location.coordinate.longitude
         )
         withAnimation(.easeInOut(duration: 0.2)) { copied = true }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
+        copiedResetTask?.cancel()
+        copiedResetTask = Task { @MainActor in
+            try? await Task.sleep(for: KomaTiming.copyFeedbackDuration)
+            guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 0.2)) { copied = false }
         }
     }

@@ -232,7 +232,7 @@ private final class LiveActivitySession {
             return (state.lastSync ?? Date()).addingTimeInterval(120)
         case .ready:
             return state.gpsStaleDate
-        case .searching, .connecting, .bluetoothOff, .unauthorized, .paused:
+        case .gpsUnavailable, .searching, .connecting, .bluetoothOff, .unauthorized, .paused:
             return nil
         }
     }

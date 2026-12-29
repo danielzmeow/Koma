@@ -110,7 +110,10 @@ struct MacSettingsView: View {
     @ObservedObject var studio: CameraStudioService
     @State private var selectedIcon: MacAppIcon = .saved
     @State private var confirmingClearHistory = false
-    @State private var statusMessage: String?
+    @State private var libraryReloaded = false
+    @State private var reloadFeedbackTask: Task<Void, Never>?
+    @State private var maintenanceFeedback: String?
+    @State private var maintenanceFeedbackTask: Task<Void, Never>?
 
     var body: some View {
         Form {
@@ -188,31 +191,37 @@ struct MacSettingsView: View {
             }
 
             Section("iCloud") {
-                Toggle("Recipe Sync", isOn: Binding(
-                    get: { studio.isICloudSyncEnabled },
-                    set: { studio.setICloudSyncEnabled($0) }
-                ))
+                if !CloudKitRecipeSyncService.supportsRecipeSync {
+                    Label("Recipes are stored on this Mac. This build does not include iCloud sync.", systemImage: "icloud.slash")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Toggle("Recipe Sync", isOn: Binding(
+                        get: { studio.isICloudSyncEnabled },
+                        set: { studio.setICloudSyncEnabled($0) }
+                    ))
 
-                if studio.isICloudSyncEnabled {
-                    HStack(spacing: 8) {
-                        if studio.recipeSyncStatus.isSyncing {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: studio.recipeSyncStatus.symbolName)
-                                .foregroundStyle(studio.recipeSyncStatus.isWarning ? Color.komaWaiting : Color.komaActive)
+                    if studio.isICloudSyncEnabled {
+                        HStack(spacing: 8) {
+                            if studio.recipeSyncStatus.isSyncing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: studio.recipeSyncStatus.symbolName)
+                                    .foregroundStyle(studio.recipeSyncStatus.isWarning ? Color.komaWaiting : Color.komaActive)
+                            }
+                            Text(studio.recipeSyncStatus.shortStatusText)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer()
+                            Button("Sync Now") {
+                                studio.syncRecipesNow()
+                            }
+                            .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
+                            .disabled(studio.recipeSyncStatus.isSyncing)
                         }
-                        Text(studio.recipeSyncStatus.shortStatusText)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer()
-                        Button("Sync Now") {
-                            studio.syncRecipesNow()
-                        }
-                        .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
-                        .disabled(studio.recipeSyncStatus.isSyncing)
                     }
                 }
             }
@@ -237,11 +246,16 @@ struct MacSettingsView: View {
 
                     Button("Reload") {
                         transfer.reloadLibrary()
-                        withAnimation(KomaMacMotion.micro) {
-                            statusMessage = String(localized: "Library reloaded.")
-                        }
+                        showLibraryReloadedFeedback()
                     }
                     .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
+
+                    if libraryReloaded {
+                        Label("Reloaded", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.komaActive)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    }
                 }
                 .padding(.vertical, 2)
             }
@@ -262,8 +276,8 @@ struct MacSettingsView: View {
                     .buttonStyle(KomaMacSubtleButtonStyle(compact: true))
                 }
 
-                if let statusMessage {
-                    Text(statusMessage)
+                if let maintenanceFeedback {
+                    Text(maintenanceFeedback)
                         .font(.caption)
                         .foregroundStyle(Color.komaActive)
                         .transition(.opacity)
@@ -280,11 +294,11 @@ struct MacSettingsView: View {
         .onAppear {
             selectedIcon = .saved
         }
-        .confirmationDialog(
-            "Clear Imported History?",
-            isPresented: $confirmingClearHistory,
-            titleVisibility: .visible
-        ) {
+        .onDisappear {
+            reloadFeedbackTask?.cancel()
+            maintenanceFeedbackTask?.cancel()
+        }
+        .alert("Clear Imported History?", isPresented: $confirmingClearHistory) {
             Button("Clear History", role: .destructive) {
                 clearImportedHistory()
             }
@@ -327,10 +341,50 @@ struct MacSettingsView: View {
             let count = removed
             await MainActor.run {
                 transfer.reloadLibrary()
-                withAnimation(KomaMacMotion.micro) {
-                    statusMessage = count == 0
+                showMaintenanceFeedback(
+                    count == 0
                         ? String(localized: "No import history found.")
                         : String(localized: "Cleared import history for \(count) day folder(s).")
+                )
+            }
+        }
+    }
+
+    private func showLibraryReloadedFeedback() {
+        reloadFeedbackTask?.cancel()
+        withAnimation(KomaMacMotion.micro) {
+            libraryReloaded = true
+        }
+        reloadFeedbackTask = Task {
+            do {
+                try await Task.sleep(for: .seconds(1.8))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(KomaMacMotion.micro) {
+                    libraryReloaded = false
+                }
+            }
+        }
+    }
+
+    private func showMaintenanceFeedback(_ message: String) {
+        maintenanceFeedbackTask?.cancel()
+        withAnimation(KomaMacMotion.micro) {
+            maintenanceFeedback = message
+        }
+        maintenanceFeedbackTask = Task {
+            do {
+                try await Task.sleep(for: .seconds(3.5))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(KomaMacMotion.micro) {
+                    maintenanceFeedback = nil
                 }
             }
         }

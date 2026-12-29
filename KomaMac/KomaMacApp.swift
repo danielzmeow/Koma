@@ -153,6 +153,7 @@ struct KomaMacApp: App {
 
                 Button("Reload Library") {
                     transfer.reloadLibrary()
+                    KomaNoticeCenter.shared.showInfo(String(localized: "Library reloaded"))
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(transfer.isLoadingLibrary)

@@ -127,6 +127,7 @@ struct CameraWifiPasswordView: View {
         .onDisappear {
             copiedResetTask?.cancel()
             copiedResetTask = nil
+            copiedField = nil
         }
     }
 
@@ -135,7 +136,7 @@ struct CameraWifiPasswordView: View {
         copiedField = field
         copiedResetTask?.cancel()
         copiedResetTask = Task {
-            try? await Task.sleep(for: .seconds(1.5))
+            try? await Task.sleep(for: KomaTiming.copyFeedbackDuration)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 if copiedField == field {

@@ -22,6 +22,30 @@ struct CameraReconnectTests {
                                      pairing: pairing, attempts: attempts)
     }
 
+    @Test func dismissingTerminalFailureKeepsManualRecoveryUntilRetry() throws {
+        let service = GeotagCameraService()
+        service.applyDemoState(
+            state: .connecting,
+            pairedCamera: PairedCamera(identifier: UUID(), name: "X-E5", fujifilmVariant: .secure),
+            lastAcknowledgedGeotag: nil, syncCount: 0, isActive: true
+        )
+        service.failed(FujiBLEError.staleBond("X-E5"))
+        let cause = try #require(service.connectionError)
+        #expect(service.requiresManualRetry)
+        service.dismissConnectionError()
+        #expect(service.isConnectionErrorDismissed)
+        #expect(service.requiresManualRetry)
+        #expect(service.state == .disconnected)
+        service.showConnectionErrorDetails()
+        #expect(!service.isConnectionErrorDismissed)
+        #expect(service.connectionError == cause)
+        service.dismissConnectionError()
+        service.retryConnection()
+        #expect(!service.requiresManualRetry)
+        #expect(!service.isConnectionErrorDismissed)
+        #expect(service.connectionError == nil)
+    }
+
     @Test func savedCameraTransientFailuresAlwaysReconnect() {
         let raw = cbError(.peripheralDisconnected)
         #expect(GeotagCameraService.isTransientLinkError(raw))

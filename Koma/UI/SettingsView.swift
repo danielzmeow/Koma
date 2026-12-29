@@ -91,6 +91,7 @@ struct SettingsView: View {
 
                 Button {
                     model.transfer.reloadLibrary()
+                    KomaNoticeCenter.shared.showInfo(String(localized: "Library reloaded"))
                 } label: {
                     SettingsRowLabel(title: "Reload Library", icon: "arrow.clockwise", color: .blue)
                 }
@@ -290,7 +291,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Advanced")
                 } footer: {
-                    Text("Speed geotagging is supported by select cameras only.")
+                    Text("Camera name takes effect the next time you pair. Speed geotagging is supported by select cameras only.")
                 }
 
                 // MARK: - Acknowledgements & About
@@ -342,12 +343,14 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         Section("Appearance") {
-            Picker(selection: $cameraFinish) {
-                Text("Automatic").tag("automatic")
-                Text("Silver & Black").tag("silver")
-                Text("Black").tag("black")
-            } label: {
-                SettingsRowLabel(title: "Camera Finish", icon: "paintpalette.fill", color: .purple)
+            if !isPad {
+                Picker(selection: $cameraFinish) {
+                    Text("Automatic").tag("automatic")
+                    Text("Silver & Black").tag("silver")
+                    Text("Black").tag("black")
+                } label: {
+                    SettingsRowLabel(title: "Camera Finish", icon: "paintpalette.fill", color: .purple)
+                }
             }
 
             NavigationLink {

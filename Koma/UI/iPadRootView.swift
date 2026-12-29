@@ -93,11 +93,11 @@ struct KomaSplitRootView: View {
             }
 
             Section("Studio") {
-                Label("C1–C7 Recipes", systemImage: "slider.horizontal.3")
+                Label("Recipes", systemImage: "slider.horizontal.3")
                     .badge(model.studio.recipes.count > 0 ? model.studio.recipes.count : 0)
                     .tag(KomaSidebarDestination.recipes)
 
-                Label("RAW Lab", systemImage: "wand.and.rays")
+                Label("RAW Lab", systemImage: "camera.aperture")
                     .tag(KomaSidebarDestination.rawLab)
 
                 Label("Film Stats", systemImage: "chart.bar.xaxis")
@@ -141,7 +141,7 @@ struct KomaSplitRootView: View {
                 .keyboardShortcut("1", modifiers: .command)
             Button("Photo Journal") { selection = .journal }
                 .keyboardShortcut("2", modifiers: .command)
-            Button("C1–C7 Recipes") { selection = .recipes }
+            Button("Recipes") { selection = .recipes }
                 .keyboardShortcut("3", modifiers: .command)
             Button("RAW Lab") { selection = .rawLab }
                 .keyboardShortcut("4", modifiers: .command)

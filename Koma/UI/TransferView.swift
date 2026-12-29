@@ -19,27 +19,22 @@ struct TransferView: View {
     @Environment(\.komaIsInSplitView) private var isInSplitView
     @ObservedObject var transfer: PhotoTransferService
     @ObservedObject var camera: GeotagCameraService
+    var onOpenManualWifi: (() -> Void)? = nil
 
     @State private var showingPairingSheet = false
     @State private var showingOptionsSheet = false
-    @State private var showingManualWifiSheet = false
-    @State private var manualSSID = ""
-    @State private var manualPassword = ""
     @State private var showingFolderPicker = false
     @State private var inspectedPhoto: ImportedPhoto?
     @State private var inspectedFrameID: String?
     @State private var isInspectorPresented = false
     @State private var selectedFilmFilter: String? = nil
     @State private var showingCameraGallery = false
-    @State private var activeResultToast: String?
-    @State private var toastDismissTask: Task<Void, Never>?
-    @State private var visibleCameraPrompt: String?
-    @State private var promptDelayTask: Task<Void, Never>?
+    @State private var cameraGallerySheetMounted = false
+    @StateObject private var galleryNoticeCenter = KomaNoticeCenter()
 
 
     @State private var photosToDelete: [ImportedPhoto] = []
     @State private var confirmingPhotoDeletion = false
-    @State private var showingSaveConfirmation = false
     @State private var confirmingDisconnect = false
 
     private var isSelectingPhotos: Bool {
@@ -204,11 +199,22 @@ struct TransferView: View {
             allowedContentTypes: [.folder],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let folder = urls.first {
-                transfer.importFromFolder(folder)
+            switch result {
+            case .success(let urls):
+                if let folder = urls.first {
+                    transfer.importFromFolder(folder)
+                }
+            case .failure(let error):
+                KomaNoticeCenter.shared.showError(error.localizedDescription)
             }
         }
-        .sheet(isPresented: $showingCameraGallery) {
+        .sheet(
+            isPresented: $showingCameraGallery,
+            onDismiss: {
+                cameraGallerySheetMounted = false
+                transfer.isCameraGalleryPresented = false
+            }
+        ) {
             onCameraGallerySheet
         }
         .sheet(isPresented: Binding(
@@ -219,12 +225,6 @@ struct TransferView: View {
         }
         .sheet(isPresented: $showingOptionsSheet) {
             transferOptionsSheet
-        }
-        .sheet(isPresented: Binding(
-            get: { !isPad && showingManualWifiSheet },
-            set: { showingManualWifiSheet = $0 }
-        )) {
-            manualWifiSheet
         }
         .sheet(item: $inspectedPhoto) { photo in
             ImportedPhotoDetailSheet(photo: photo)
@@ -240,13 +240,10 @@ struct TransferView: View {
         } message: {
             Text("This removes the selected files from Koma.")
         }
-        .alert("Saved to Photos", isPresented: $showingSaveConfirmation) {
-            Button("OK", role: .cancel) {}
-        }
         .alert(
             String(localized: "Transfer"),
             isPresented: Binding(
-                get: { transfer.lastError != nil },
+                get: { !showingCameraGallery && !cameraGallerySheetMounted && transfer.lastError != nil },
                 set: { if !$0 { transfer.lastError = nil } }
             ),
             presenting: transfer.lastError
@@ -296,37 +293,24 @@ struct TransferView: View {
             transfer.onDeleteSelectedLocal = {
                 confirmDeletion(of: transfer.selectedLocalFrames)
             }
-        }
-        .overlay(alignment: .top) {
-            VStack(spacing: 8) {
-                if let prompt = visibleCameraPrompt, !showingCameraGallery {
-                    floatingPromptPill(prompt)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-                if let toast = activeResultToast, !showingCameraGallery {
-                    resultToast(toast)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .onTapGesture { dismissResultToast() }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: activeResultToast != nil)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: visibleCameraPrompt != nil)
+            transfer.isCameraGalleryPresented = showingCameraGallery
+            consumeGalleryOpenIfNeeded()
         }
         .onChange(of: transfer.wifiPhase.isConnected) { _, connected in
             showingCameraGallery = connected
         }
-        .onChange(of: transfer.cameraPrompt) { _, newPrompt in
-            scheduleCameraPrompt(newPrompt)
+        .onChange(of: showingCameraGallery) { _, presented in
+            transfer.isCameraGalleryPresented = presented
         }
-        .onChange(of: transfer.resultText) { _, newValue in
-            guard let newValue, !newValue.isEmpty else { return }
-            showResultToast(newValue)
+        .onChange(of: transfer.galleryOpenTrigger) { _, _ in
+            consumeGalleryOpenIfNeeded()
         }
-        .onDisappear {
-            toastDismissTask?.cancel()
-            promptDelayTask?.cancel()
+        .onChange(of: transfer.resultEventID) { _, eventID in
+            guard eventID != nil, showingCameraGallery else { return }
+            galleryNoticeCenter.showTransferResult(
+                for: transfer,
+                retryTitle: String(localized: "Retry")
+            )
         }
         .onChange(of: transfer.frames.map(\.id)) { _, ids in
             transfer.selectedLocalIDs.formIntersection(ids)
@@ -650,7 +634,7 @@ struct TransferView: View {
                     transfer.selectedRoute = .wifi
                     AppModel.shared.startWifiTransfer(skipBLEWake: false)
                 } else {
-                    showingManualWifiSheet = true
+                    onOpenManualWifi?()
                 }
             } label: {
                 HStack(spacing: 12) {
@@ -1073,7 +1057,11 @@ struct TransferView: View {
             do {
                 try await transfer.saveToPhotosLibrary(photos)
                 exitSelectionMode()
-                showingSaveConfirmation = true
+                KomaNoticeCenter.shared.showSuccess(
+                    photos.count == 1
+                        ? String(localized: "Saved to Photos")
+                        : String(localized: "Saved \(photos.count) photos")
+                )
             } catch {
                 transfer.lastError = (error as? ImportError)?.description ?? error.localizedDescription
             }
@@ -1195,7 +1183,7 @@ struct TransferView: View {
             }
 
             Button {
-                showingManualWifiSheet = true
+                onOpenManualWifi?()
             } label: {
                 Label("Manual Wi-Fi…", systemImage: "wifi.circle")
             }
@@ -1239,7 +1227,7 @@ struct TransferView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showingCameraGallery = false }
+                    Button("Close") { showingCameraGallery = false }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     let allSelected = !transfer.remoteItems.isEmpty && transfer.selectedItemIDs.count == transfer.remoteItems.count
@@ -1254,9 +1242,15 @@ struct TransferView: View {
                 }
             }
             .alert("Transfer", isPresented: transferErrorPresented) {
-                Button("OK", role: .cancel) {}
+                Button("OK", role: .cancel) {
+                    transfer.lastError = nil
+                }
             } message: {
                 Text(transfer.lastError ?? "")
+            }
+            .komaToastHost(galleryNoticeCenter)
+            .onAppear {
+                cameraGallerySheetMounted = true
             }
         }
         .presentationDetents([.large])
@@ -1303,21 +1297,6 @@ struct TransferView: View {
 
         return VStack(spacing: 8) {
             CameraImportProgress(transfer: transfer)
-
-            if !transfer.isImporting, let result = transfer.resultText {
-                HStack(spacing: 10) {
-                    Text(result)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    if let retry = transfer.retryFailed {
-                        Button("Retry Failed", action: retry)
-                            .font(.footnote.weight(.semibold))
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .komaGlassCapsule(interactive: false)
-            }
 
             HStack(spacing: 10) {
                 Button {
@@ -1367,133 +1346,25 @@ struct TransferView: View {
 
     private var transferErrorPresented: Binding<Bool> {
         Binding(
-            get: { transfer.lastError != nil },
-            set: { if !$0 { transfer.lastError = nil } }
+            get: { showingCameraGallery && transfer.lastError != nil },
+            set: {
+                if !$0 && showingCameraGallery {
+                    transfer.lastError = nil
+                }
+            }
         )
     }
 
-    // MARK: - Floating Toasts & Debounced Camera Prompt
+    // MARK: - Gallery Presentation
 
-    private func scheduleCameraPrompt(_ prompt: String?) {
-        promptDelayTask?.cancel()
-        promptDelayTask = nil
-        guard let prompt, !prompt.isEmpty else {
-            withAnimation(.smooth(duration: 0.22)) {
-                visibleCameraPrompt = nil
-            }
-            return
-        }
-        // Only surface camera confirmation prompts if the camera actually waits
-        // for user input (> 1.5s), avoiding 200ms transient flashes during fast handshakes.
-        promptDelayTask = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                if transfer.cameraPrompt == prompt {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        visibleCameraPrompt = prompt
-                    }
-                }
+    private func consumeGalleryOpenIfNeeded() {
+        guard transfer.wifiPhase.isConnected, transfer.consumePendingOpenGallery() else { return }
+        Task { @MainActor in
+            await Task.yield()
+            if transfer.wifiPhase.isConnected {
+                showingCameraGallery = true
             }
         }
-    }
-
-    private func showResultToast(_ message: String) {
-        toastDismissTask?.cancel()
-        let keepLonger = transfer.retryFailed != nil
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            activeResultToast = message
-        }
-        toastDismissTask = Task {
-            try? await Task.sleep(for: .seconds(keepLonger ? 6.0 : 2.8))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { dismissResultToast() }
-        }
-    }
-
-    private func dismissResultToast() {
-        toastDismissTask?.cancel()
-        toastDismissTask = nil
-        withAnimation(.smooth(duration: 0.24)) {
-            activeResultToast = nil
-        }
-    }
-
-    private func resultToast(_ message: String) -> some View {
-        let hasRetry = transfer.retryFailed != nil
-        return HStack(spacing: 8) {
-            Image(systemName: hasRetry ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(hasRetry ? Color.komaWaiting : Color.komaActive)
-
-            Text(message)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(Color.komaPrimaryButtonFg)
-                .lineLimit(2)
-
-            if let retry = transfer.retryFailed {
-                Button("Retry") {
-                    dismissResultToast()
-                    retry()
-                }
-                .font(.caption.weight(.bold))
-                .foregroundStyle(Color.komaPrimaryButtonBg)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Color.komaPrimaryButtonFg, in: Capsule())
-                .buttonStyle(.plain)
-                .disabled(transfer.isImporting)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color.komaPrimaryButtonBg, in: Capsule())
-        .shadow(color: Color.black.opacity(0.18), radius: 14, y: 6)
-    }
-
-    private func floatingPromptPill(_ text: String) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: "camera.viewfinder")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.komaWaiting)
-            Text(text)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-        }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 11)
-        .background(Color.komaSurface, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.komaWaiting.opacity(0.4), lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
-    }
-
-    private func promptBanner(_ text: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "camera.viewfinder")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.komaWaiting)
-            Text(text)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-            Spacer()
-        }
-        .padding(14)
-        .komaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), tint: Color.komaWaiting)
-    }
-
-    private func errorBanner(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.subheadline)
-                .foregroundStyle(Color.komaAlert)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.primary)
-            Spacer()
-        }
-        .padding(14)
-        .komaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), tint: Color.komaAlert)
     }
 
     // MARK: - Transfer Options Sheet (Clean native menu rows, zero nested capsules)
@@ -1584,44 +1455,6 @@ struct TransferView: View {
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
     }
-
-    // MARK: - Manual Wi-Fi Sheet
-
-    private var manualWifiSheet: some View {
-        NavigationStack {
-            Form {
-                Section("Camera Wi-Fi") {
-                    TextField("SSID (optional if joined)", text: $manualSSID)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    SecureField("Password (optional)", text: $manualPassword)
-                }
-
-                Section {
-                    Button("Connect") {
-                        showingManualWifiSheet = false
-                        transfer.selectedRoute = .wifi
-                        AppModel.shared.startWifiTransfer(
-                            skipBLEWake: true,
-                            manualSSID: manualSSID.isEmpty ? nil : manualSSID,
-                            manualPassword: manualPassword
-                        )
-                    }
-                    .font(.headline)
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(KomaBackground())
-            .navigationTitle("Manual Wi-Fi")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showingManualWifiSheet = false }
-                }
-            }
-        }
-        .presentationDetents([.medium])
-    }
 }
 
 // MARK: - Photo Telemetry Sheet
@@ -1631,8 +1464,12 @@ struct ImportedPhotoDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     let photo: ImportedPhoto
 
+    @StateObject private var sheetNoticeCenter = KomaNoticeCenter()
     @State private var fullImage: UIImage?
+    @State private var isSaving = false
     @State private var savedBanner = false
+    @State private var saveError: String?
+    @State private var confirmingDelete = false
 
     var body: some View {
         NavigationStack {
@@ -1707,15 +1544,29 @@ struct ImportedPhotoDetailSheet: View {
                         HStack(spacing: 10) {
                             if photo.kind != .raw {
                                 Button {
+                                    guard !isSaving else { return }
+                                    isSaving = true
                                     Task {
-                                        try? await model.transfer.saveToPhotosLibrary(url: photo.url, kind: photo.kind)
-                                        savedBanner = true
+                                        defer { isSaving = false }
+                                        do {
+                                            try await model.transfer.saveToPhotosLibrary(url: photo.url, kind: photo.kind)
+                                            savedBanner = true
+                                            sheetNoticeCenter.showSuccess(String(localized: "Saved to Photos"))
+                                        } catch {
+                                            saveError = (error as? ImportError)?.description ?? error.localizedDescription
+                                        }
                                     }
                                 } label: {
-                                    Label(
-                                        savedBanner ? String(localized: "Saved") : String(localized: "Save"),
-                                        systemImage: savedBanner ? "checkmark" : "square.and.arrow.down"
-                                    )
+                                    HStack(spacing: 6) {
+                                        if isSaving {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                                .tint(Color.komaPrimaryButtonFg)
+                                        } else {
+                                            Image(systemName: savedBanner ? "checkmark" : "square.and.arrow.down")
+                                        }
+                                        Text(savedBanner ? String(localized: "Saved") : String(localized: "Save"))
+                                    }
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
@@ -1726,14 +1577,12 @@ struct ImportedPhotoDetailSheet: View {
                                     .foregroundStyle(Color.komaPrimaryButtonFg)
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(isSaving)
                                 .accessibilityLabel(savedBanner ? String(localized: "Saved") : String(localized: "Save to Photos"))
                             }
 
                             Button(role: .destructive) {
-                                Task {
-                                    await model.transfer.deleteImportedPhotos([photo])
-                                    dismiss()
-                                }
+                                confirmingDelete = true
                             } label: {
                                 Label("Delete", systemImage: "trash")
                                     .font(.subheadline.weight(.semibold))
@@ -1764,6 +1613,30 @@ struct ImportedPhotoDetailSheet: View {
             }
             .navigationTitle("Frame Telemetry")
             .navigationBarTitleDisplayMode(.inline)
+            .komaToastHost(sheetNoticeCenter)
+            .alert(
+                String(localized: "Could Not Save"),
+                isPresented: Binding(
+                    get: { saveError != nil },
+                    set: { if !$0 { saveError = nil } }
+                ),
+                presenting: saveError
+            ) { _ in
+                Button("OK", role: .cancel) { saveError = nil }
+            } message: { error in
+                Text(error)
+            }
+            .alert("Delete from Koma?", isPresented: $confirmingDelete) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {
+                    Task {
+                        await model.transfer.deleteImportedPhotos([photo])
+                        dismiss()
+                    }
+                }
+            } message: {
+                Text("This removes the selected file from Koma.")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }

@@ -243,7 +243,7 @@ struct StudioView: View {
                             .background(Color.komaAlert.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(studio.isWorkingOnSlots)
+                    .disabled(studio.isUSBBusy)
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
                 } else {
                     Button {
@@ -259,15 +259,20 @@ struct StudioView: View {
                             .background(Color.komaPrimaryButtonBg, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(studio.isWorkingOnSlots)
+                    .disabled(studio.isUSBBusy)
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
                 }
             }
 
-            if let err = studio.slotError {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(Color.komaAlert)
+            if let activity = studio.activeUSBActivity {
+                Text(activity.shortLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.komaWaiting)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            } else if (studio.isConnectingUSB || studio.isWorkingOnSlots), let msg = studio.slotStatusMessage {
+                Text(msg)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.komaWaiting)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -563,8 +568,6 @@ struct RecipesWorkspaceView: View {
     @State private var favorites = false
     @State private var category: String?
     @State private var change: SlotChange?
-    @State private var activeToastReport: SlotReport?
-    @State private var toastDismissTask: Task<Void, Never>?
     @AppStorage("recipesCompactGrid") private var compactGrid = true
 
     private var visibleRecipes: [Recipe] {
@@ -744,7 +747,7 @@ struct RecipesWorkspaceView: View {
                                                 Label("Duplicate", systemImage: "doc.on.doc")
                                             }
 
-                                            if studio.isUSBConnected && !studio.isWorkingOnSlots {
+                                            if studio.isUSBConnected && !studio.isUSBBusy {
                                                 Divider()
                                                 Menu {
                                                     ForEach(1...7, id: \.self) { slot in
@@ -766,9 +769,7 @@ struct RecipesWorkspaceView: View {
                                             Divider()
 
                                             Button(role: .destructive) {
-                                                withAnimation(.smooth(duration: 0.28)) {
-                                                    studio.deleteRecipe(recipe)
-                                                }
+                                                deleteRecipeWithUndo(recipe)
                                             } label: {
                                                 Label("Delete Recipe", systemImage: "trash")
                                             }
@@ -790,23 +791,7 @@ struct RecipesWorkspaceView: View {
             .animation(.smooth(duration: 0.28), value: visibleRecipes.count)
             .animation(.spring(response: 0.38, dampingFraction: 0.85), value: compactGrid)
         }
-        .overlay(alignment: .top) {
-            if let rep = activeToastReport {
-                writeResultToast(rep)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .onTapGesture { dismissToast() }
-            }
-        }
-        .animation(.spring(response: 0.38, dampingFraction: 0.84), value: activeToastReport != nil)
-        .onChange(of: studio.lastSlotReportEventID) { _, eventID in
-            if eventID != nil {
-                showLatestWriteToast()
-            }
-        }
-        .onDisappear { toastDismissTask?.cancel() }
-        .navigationTitle("C1–C7 Recipes")
+        .navigationTitle(isInSplitView ? String(localized: "Recipes") : String(localized: "C1–C7 Recipes"))
         .searchable(text: $query, prompt: "Recipe, film or category")
         .sheet(item: $change) { SlotReview(studio: studio, change: $0) }
         .navigationBarTitleDisplayMode(.inline)
@@ -852,10 +837,15 @@ struct RecipesWorkspaceView: View {
             allowedContentTypes: [.json],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                withAnimation(.smooth(duration: 0.28)) {
-                    studio.importRecipes(from: url)
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    withAnimation(.smooth(duration: 0.28)) {
+                        studio.importRecipes(from: url)
+                    }
                 }
+            case .failure(let error):
+                KomaNoticeCenter.shared.showError(error.localizedDescription)
             }
         }
     }
@@ -928,7 +918,7 @@ struct RecipesWorkspaceView: View {
                             .background(Color.komaAlert.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .disabled(studio.isWorkingOnSlots)
+                    .disabled(studio.isUSBBusy)
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
 
                     if studio.lastLiveSnapshot != nil {
@@ -945,6 +935,7 @@ struct RecipesWorkspaceView: View {
                                 .background(Color.komaWaiting.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .disabled(studio.isUSBBusy)
                         .transition(.scale(scale: 0.94).combined(with: .opacity))
                     }
                 } else {
@@ -961,21 +952,23 @@ struct RecipesWorkspaceView: View {
                             .foregroundStyle(Color.komaPrimaryButtonFg)
                     }
                     .buttonStyle(.plain)
-                    .disabled(studio.isWorkingOnSlots)
+                    .disabled(studio.isUSBBusy)
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
             }
 
-            if let msg = studio.slotStatusMessage {
+            if studio.isRawConvBusy && !studio.isWorkingOnSlots {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(studio.activeUSBActivity?.shortLabel ?? String(localized: "Busy in RAW Lab…"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.komaWaiting)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            } else if (studio.isConnectingUSB || studio.isWorkingOnSlots), let msg = studio.slotStatusMessage {
                 Text(msg)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(studio.isConnectingUSB ? Color.komaWaiting : Color.komaActive)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-            if let err = studio.slotError {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(Color.komaAlert)
+                    .foregroundStyle(Color.komaWaiting)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -985,7 +978,7 @@ struct RecipesWorkspaceView: View {
     private var usbLinkHeadline: String {
         if studio.isConnectingUSB { return String(localized: "Searching for USB-C Camera…") }
         if studio.isUSBConnected {
-            if let model = studio.usbCameraModel { return model }
+            if let badge = studio.sharedUSBBadgeLabel { return badge }
             return studio.isUsingDemoUSB
                 ? String(localized: "Demo X100VI Connected")
                 : String(localized: "USB-C Camera Linked")
@@ -1021,7 +1014,7 @@ struct RecipesWorkspaceView: View {
                         } label: {
                             Label("Restore to Camera", systemImage: "arrow.counterclockwise")
                         }
-                        .disabled(!studio.isUSBConnected || studio.isWorkingOnSlots)
+                        .disabled(!studio.isUSBConnected || studio.isUSBBusy)
 
                         ShareLink(item: backupURL) {
                             Label("Export Backup File", systemImage: "square.and.arrow.up")
@@ -1080,74 +1073,19 @@ struct RecipesWorkspaceView: View {
         }
     }
 
-    private func showLatestWriteToast() {
-        guard let latest = studio.lastSlotReports.first else { return }
-        toastDismissTask?.cancel()
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
-            activeToastReport = latest
+    private func deleteRecipeWithUndo(_ recipe: Recipe) {
+        let studio = self.studio
+        let snapshot = withAnimation(.smooth(duration: 0.28)) {
+            studio.deleteRecipeWithUndo(recipe)
         }
-        toastDismissTask = Task {
-            try? await Task.sleep(for: .seconds(3.5))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { dismissToast() }
-        }
-    }
-
-    private func dismissToast() {
-        toastDismissTask?.cancel()
-        toastDismissTask = nil
-        withAnimation(.smooth(duration: 0.28)) {
-            activeToastReport = nil
-        }
-    }
-
-    private func writeResultToast(_ rep: SlotReport) -> some View {
-        let fill: Color = rep.isConfirmed
-            ? Color(red: 0.11, green: 0.60, blue: 0.34)
-            : Color(red: 0.80, green: 0.47, blue: 0.06)
-
-        return HStack(spacing: 10) {
-            Image(systemName: rep.isConfirmed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-
-            VStack(alignment: .leading, spacing: 1.5) {
-                HStack(spacing: 6) {
-                    Text("C\(rep.slot)")
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Color.white.opacity(0.20), in: Capsule())
-                    Text(rep.name)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                switch rep.verdict {
-                case .confirmed:
-                    Text("Read-back verified")
-                        .font(.caption2)
-                        .foregroundStyle(Color.white.opacity(0.88))
-                case .partial(let notes):
-                    Text(notes.joined(separator: " · "))
-                        .font(.caption2)
-                        .foregroundStyle(Color.white.opacity(0.88))
-                        .lineLimit(1)
-                case .failed(let reason):
-                    Text(reason)
-                        .font(.caption2)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
+        guard let snapshot else { return }
+        KomaNoticeCenter.shared.showUndo(
+            String(localized: "Deleted \"\(recipe.name)\"")
+        ) {
+            withAnimation(.smooth(duration: 0.28)) {
+                studio.restoreDeletedRecipe(snapshot)
             }
-
-            Spacer(minLength: 4)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(fill, in: Capsule())
-        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
     }
 
     private func filmRecipeCard(_ recipe: Recipe, isCompact: Bool) -> some View {
@@ -1155,7 +1093,7 @@ struct RecipesWorkspaceView: View {
         let note = studio.notes[recipe] ?? RecipeNote()
         let wbShort = "R\(recipe.wbShiftR >= 0 ? "+\(recipe.wbShiftR)" : "\(recipe.wbShiftR)") B\(recipe.wbShiftB >= 0 ? "+\(recipe.wbShiftB)" : "\(recipe.wbShiftB)")"
         let toneShort = "H\(Self.signedHalf(recipe.highlight)) S\(Self.signedHalf(recipe.shadow))"
-        let canPushToCamera = studio.isUSBConnected && !studio.isWorkingOnSlots
+        let canPushToCamera = studio.isUSBConnected && !studio.isUSBBusy
 
         return VStack(alignment: .leading, spacing: 0) {
             if let data = note.cover, let image = UIImage(data: data) {
@@ -1198,7 +1136,7 @@ struct RecipesWorkspaceView: View {
                     if note.favorite {
                         Image(systemName: "heart.fill")
                             .font(.system(size: isCompact ? 10 : 11, weight: .semibold))
-                            .foregroundStyle(.pink)
+                            .foregroundStyle(Color.red)
                     }
                 }
                 .padding(.top, isCompact ? 5 : 6)
@@ -1317,9 +1255,7 @@ struct RecipesWorkspaceView: View {
                     compact: isCompact,
                     onEdit: { editingRecipe = EditingRecipeItem(recipe: recipe) },
                     onDelete: {
-                        withAnimation(.smooth(duration: 0.28)) {
-                            studio.deleteRecipe(recipe)
-                        }
+                        deleteRecipeWithUndo(recipe)
                     }
                 )
             }
@@ -1346,25 +1282,33 @@ struct RawLabWorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.komaIsInSplitView) private var isInSplitView
     @State private var showingRAFPicker = false
-    @State private var selectedRawRecipe: Recipe?
+    @State private var selectedRawRecipes: [Recipe] = []
     @State private var rawExposureThirds: Int = 0
     @State private var rawFullResolution = false
     @State private var rawSaveToPhotos = true
 
     private var studio: CameraStudioService { model.studio }
 
-    private var activeRawRecipe: Recipe? {
-        if let selectedRawRecipe, studio.recipes.contains(selectedRawRecipe) {
-            return selectedRawRecipe
-        }
-        return studio.recipes.first
+    private var activeRawRecipes: [Recipe] {
+        let valid = selectedRawRecipes.filter { studio.recipes.contains($0) }
+        if !valid.isEmpty { return valid }
+        if let first = studio.recipes.first { return [first] }
+        return []
     }
 
-    private var recipeSelectionBinding: Binding<Recipe?> {
-        Binding(
-            get: { activeRawRecipe },
-            set: { selectedRawRecipe = $0 }
-        )
+    private func isRecipeSelected(_ recipe: Recipe) -> Bool {
+        activeRawRecipes.contains(recipe)
+    }
+
+    private func toggleRecipe(_ recipe: Recipe) {
+        var current = activeRawRecipes
+        if let idx = current.firstIndex(of: recipe) {
+            guard current.count > 1 else { return }
+            current.remove(at: idx)
+        } else {
+            current.append(recipe)
+        }
+        selectedRawRecipes = current
     }
 
     private var evSliderBinding: Binding<Double> {
@@ -1372,6 +1316,29 @@ struct RawLabWorkspaceView: View {
             get: { Double(rawExposureThirds) },
             set: { rawExposureThirds = Int($0.rounded()) }
         )
+    }
+
+    private var renderButtonTitle: String {
+        let count = activeRawRecipes.count
+        if studio.rawConvCameraInfo == nil {
+            return String(localized: "Connect Camera to Render")
+        }
+        if count > 1 {
+            return String(localized: "Render \(count) Recipes (1 Upload)")
+        }
+        if let model = studio.rawConvCameraInfo?.model, !model.isEmpty {
+            return String(localized: "Render on \(model)")
+        }
+        return String(localized: "Render on X-Processor")
+    }
+
+    private var canStartRender: Bool {
+        studio.rawConvCameraInfo != nil
+            && !studio.isUSBBusy
+            && !studio.isInspectingSelectedRAF
+            && studio.selectedRAF?.isValidRAF == true
+            && studio.selectedRAFModelMismatch == nil
+            && !activeRawRecipes.isEmpty
     }
 
     var body: some View {
@@ -1383,8 +1350,11 @@ struct RawLabWorkspaceView: View {
                     if horizontalSizeClass == .regular {
                         HStack(alignment: .top, spacing: 20) {
                             VStack(alignment: .leading, spacing: 16) {
-                                rawPreviewColumn
+                                selectedRAFPreviewCard
                                 libraryRAFStrip
+                                if !studio.renderedOutputs.isEmpty {
+                                    rawRenderedOutputsList
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1397,6 +1367,7 @@ struct RawLabWorkspaceView: View {
                     } else {
                         VStack(alignment: .leading, spacing: 16) {
                             rawConnectionCard
+                            selectedRAFPreviewCard
                             libraryRAFStrip
                             rawRenderControlsCard
                             rawRenderedOutputsList
@@ -1408,19 +1379,32 @@ struct RawLabWorkspaceView: View {
                 .padding(.bottom, isInSplitView ? 28 : 110)
                 .animation(.smooth(duration: 0.3), value: studio.isConnectingRawConv)
                 .animation(.smooth(duration: 0.3), value: studio.rawConvCameraInfo != nil)
+                .animation(.smooth(duration: 0.28), value: studio.selectedRAF)
                 .animation(.smooth(duration: 0.28), value: studio.rawConvStatus)
+                .animation(.smooth(duration: 0.28), value: studio.rawConvNotice)
                 .animation(.smooth(duration: 0.28), value: studio.rawConvError)
+                .animation(.smooth(duration: 0.28), value: studio.isRenderingRaw)
             }
         }
         .navigationTitle("RAW Lab")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if selectedRawRecipes.isEmpty, let first = studio.recipes.first {
+                selectedRawRecipes = [first]
+            }
+        }
         .fileImporter(
             isPresented: $showingRAFPicker,
             allowedContentTypes: [.data, .item],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                studio.loadRAFForConversion(url: url, securityScoped: true)
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    studio.selectRAF(url: url, securityScoped: true)
+                }
+            case .failure(let error):
+                KomaNoticeCenter.shared.showError(error.localizedDescription)
             }
         }
     }
@@ -1439,92 +1423,91 @@ struct RawLabWorkspaceView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("X-Processor RAW Lab")
                         .font(.system(size: 16.5, weight: .bold))
-                    Text(studio.rawConvCameraInfo.map { "\($0.model) · fw \($0.firmware)" } ?? "USB-C X-Processor")
+                    Text(rawConnectionSubtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
+                if let badge = studio.sharedUSBBadgeLabel, !studio.isUsingDemoUSB {
+                    KomaTagPill(text: badge, color: .komaActive, monospaced: true)
+                }
             }
 
             KomaTelemetryWell(cells: [
                 .init(label: "01 LINK", value: studio.rawConvCameraInfo != nil ? String(localized: "Ready") : "USB-C"),
-                .init(label: "02 RAF", value: studio.loadedRAFName ?? String(localized: "None")),
+                .init(label: "02 RAF", value: studio.selectedRAF?.fileName ?? String(localized: "None")),
                 .init(label: "03 OUT", value: rawFullResolution ? String(localized: "Full") : String(localized: "Preview")),
             ])
 
-            if studio.isConnectingRawConv {
-                HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Connecting…")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
+            HStack(spacing: 10) {
+                Button {
+                    showingRAFPicker = true
+                } label: {
+                    Label(
+                        studio.selectedRAF == nil ? String(localized: "Select .RAF") : String(localized: "Change .RAF"),
+                        systemImage: "doc.badge.plus"
+                    )
+                    .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .komaGlassSurface(in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .frame(height: 44)
+                    .background(
+                        studio.selectedRAF == nil ? Color.komaPrimaryButtonBg : Color.komaSubtleFill,
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    )
+                    .foregroundStyle(studio.selectedRAF == nil ? Color.komaPrimaryButtonFg : Color.primary)
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .disabled(studio.isRenderingRaw)
 
+                if studio.isConnectingRawConv {
                     Button {
                         withAnimation(.smooth(duration: 0.28)) {
                             studio.cancelRawConverterConnect()
                         }
                     } label: {
-                        Text("Cancel")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.komaAlert)
-                            .padding(.horizontal, 18)
-                            .frame(height: 46)
-                            .komaGlassSurface(
-                                in: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                                tint: Color.komaAlert,
-                                interactive: true
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else if studio.rawConvCameraInfo == nil {
-                Button {
-                    withAnimation(.smooth(duration: 0.3)) {
-                        studio.connectRawConverter()
-                    }
-                } label: {
-                    Label("Connect USB-C (RAW CONV.)", systemImage: "cable.connector")
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text("Cancel")
+                        }
                         .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                        .foregroundStyle(Color.komaPrimaryButtonFg)
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .disabled(studio.isUSBBusy)
-            } else {
-                HStack(spacing: 10) {
-                    Button {
-                        showingRAFPicker = true
-                    } label: {
-                        Label(studio.loadedRAFName == nil ? String(localized: "Load .RAF File") : String(localized: "Change .RAF"), systemImage: "doc.badge.plus")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                            .foregroundStyle(Color.komaPrimaryButtonFg)
+                        .foregroundStyle(Color.komaAlert)
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .background(Color.komaAlert.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .disabled(studio.isUSBBusy)
-
+                } else if studio.rawConvCameraInfo == nil {
+                    Button {
+                        withAnimation(.smooth(duration: 0.3)) {
+                            studio.connectRawConverter()
+                        }
+                    } label: {
+                        Label("Connect", systemImage: "cable.connector")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16)
+                            .frame(height: 44)
+                            .background(
+                                studio.isUsingDemoUSB ? Color.komaSubtleFill : Color.komaPrimaryButtonBg,
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            )
+                            .foregroundStyle(studio.isUsingDemoUSB ? Color.secondary : Color.komaPrimaryButtonFg)
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(studio.isUSBBusy || studio.isUsingDemoUSB)
+                } else {
                     Button {
                         Task { await studio.disconnectRawConverter() }
                     } label: {
                         Text("End")
                             .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 18)
-                            .frame(height: 46)
-                            .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.komaHairline, lineWidth: 1))
+                            .foregroundStyle(Color.komaAlert)
+                            .padding(.horizontal, 16)
+                            .frame(height: 44)
+                            .background(Color.komaAlert.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
@@ -1532,26 +1515,156 @@ struct RawLabWorkspaceView: View {
                 }
             }
 
-            if let status = studio.rawConvStatus {
-                Text(status)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(studio.isConnectingRawConv ? Color.komaWaiting : Color.komaActive)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-            if let err = studio.rawConvError {
-                Text(err)
+            if studio.isUsingDemoUSB {
+                Text("Exit Demo Mode in Settings to connect a USB-C camera.")
                     .font(.caption)
-                    .foregroundStyle(Color.komaAlert)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .foregroundStyle(.secondary)
+            } else if studio.isWorkingOnSlots && !studio.isRawConvBusy {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(studio.activeUSBActivity?.shortLabel ?? String(localized: "Busy in Recipes…"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.komaWaiting)
+                }
+            } else if (studio.isConnectingRawConv || studio.isRawConvBusy), let status = studio.rawConvStatus {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(status)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.komaWaiting)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            } else if let notice = studio.rawConvNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .foregroundStyle(Color.komaWaiting)
+                    Text(notice)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.komaWaiting.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
         }
         .komaCard(cornerRadius: 22, padding: 16)
     }
 
+    private var rawConnectionSubtitle: String {
+        if let info = studio.rawConvCameraInfo {
+            return "\(info.model) · fw \(info.firmware)"
+        }
+        if studio.isConnectingRawConv {
+            return String(localized: "Waiting for USB RAW CONV. mode…")
+        }
+        return String(localized: "Pick a .RAF anytime · Connect USB-C to render")
+    }
+
+    @ViewBuilder
+    private var selectedRAFPreviewCard: some View {
+        if let raf = studio.selectedRAF {
+            VStack(alignment: .leading, spacing: 10) {
+                if let preview = studio.selectedRAFPreview {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "doc.richtext")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(raf.fileName)
+                                .font(.subheadline.weight(.semibold))
+                            Text(raf.formattedSize)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 8)
+                }
+
+                HStack(spacing: 8) {
+                    Text(raf.fileName)
+                        .font(.caption.weight(.bold).monospaced())
+                        .lineLimit(1)
+                    Spacer()
+                    if let camModel = raf.cameraModel {
+                        KomaTagPill(
+                            text: camModel,
+                            color: studio.selectedRAFModelMismatch == nil ? .secondary : .komaWaiting,
+                            monospaced: true
+                        )
+                    }
+                    KomaTagPill(text: raf.formattedSize, color: .secondary, monospaced: true)
+                    if !studio.isRenderingRaw {
+                        Button {
+                            studio.clearSelectedRAF()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear selected RAF")
+                    }
+                }
+
+                if !raf.isValidRAF {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.komaWaiting)
+                        Text("This file does not have a valid Fujifilm .RAF header.")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.komaWaiting.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                } else if let mismatch = studio.selectedRAFModelMismatch {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.komaWaiting)
+                        Text("Shot on \(mismatch.rafModel), connected camera is \(mismatch.cameraModel). Cameras only convert their own model's .RAF files.")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.komaWaiting.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+            }
+            .komaCard(cornerRadius: 20, padding: 14)
+        } else if horizontalSizeClass == .regular && studio.renderedOutputs.isEmpty {
+            VStack(spacing: 14) {
+                Image(systemName: "camera.aperture")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 64, height: 64)
+                    .background(Color.komaSubtleFill, in: Circle())
+                Text("X-Processor Preview")
+                    .font(.headline)
+                Text("Select a .RAF file from Files or your Koma Library to inspect it offline, then connect USB-C to render one or more film recipes.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+            .frame(maxWidth: .infinity, minHeight: 280)
+            .komaCard(cornerRadius: 22, padding: 24)
+        }
+    }
+
     @ViewBuilder
     private var libraryRAFStrip: some View {
         let localRAFs = model.transfer.importedDays.flatMap(\.photos).filter { $0.kind == .raw }
-        if studio.rawConvCameraInfo != nil && !localRAFs.isEmpty {
+        if !localRAFs.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("LIBRARY RAFS")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -1559,19 +1672,35 @@ struct RawLabWorkspaceView: View {
                     .foregroundStyle(.secondary)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(localRAFs.prefix(15)) { raf in
+                        ForEach(localRAFs.prefix(20)) { raf in
+                            let isSelected = studio.selectedRAF?.url == raf.url
                             Button {
-                                studio.loadRAFForConversion(url: raf.url, securityScoped: false)
+                                studio.selectRAF(url: raf.url, securityScoped: false)
                             } label: {
-                                Text(raf.fileName)
-                                    .font(.caption.weight(.semibold).monospaced())
-                                    .padding(.horizontal, 12)
-                                    .frame(minHeight: 44)
-                                    .background(Color.komaSurface, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(Color.komaHairline, lineWidth: 1))
+                                HStack(spacing: 6) {
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(Color.komaPrimaryButtonFg)
+                                    }
+                                    Text(raf.fileName)
+                                        .font(.caption.weight(.semibold).monospaced())
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .foregroundStyle(isSelected ? Color.komaPrimaryButtonFg : Color.primary)
+                                .background(
+                                    isSelected ? Color.komaPrimaryButtonBg : Color.komaSurface,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(isSelected ? Color.clear : Color.komaHairline, lineWidth: 1)
+                                )
                             }
                             .buttonStyle(.plain)
                             .hoverEffect(.highlight)
+                            .disabled(studio.isRenderingRaw)
                         }
                     }
                 }
@@ -1581,21 +1710,57 @@ struct RawLabWorkspaceView: View {
 
     @ViewBuilder
     private var rawRenderControlsCard: some View {
-        if studio.loadedRAFResult != nil, !studio.recipes.isEmpty {
+        if studio.selectedRAF != nil, !studio.recipes.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("RENDER RECIPE")
+                    Text("LOOK BRACKET")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .tracking(1.2)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Picker("Recipe", selection: recipeSelectionBinding) {
+                    Text(
+                        activeRawRecipes.count > 1
+                            ? String(localized: "\(activeRawRecipes.count) recipes · 1 upload")
+                            : String(localized: "Tap more to bracket")
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
                         ForEach(studio.recipes, id: \.self) { recipe in
-                            Text("\(recipe.name) · \(recipe.filmSim.rawValue)")
-                                .tag(Optional(recipe))
+                            let selected = isRecipeSelected(recipe)
+                            let swatch = FilmEmulsionStyle.swatch(for: recipe.filmSim)
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    toggleRecipe(recipe)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(swatch.color)
+                                        .frame(width: 8, height: 8)
+                                    Text(recipe.name)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                    }
+                                }
+                                .padding(.horizontal, 11)
+                                .frame(height: 36)
+                                .foregroundStyle(selected ? Color.komaPrimaryButtonFg : Color.primary)
+                                .background(
+                                    selected ? Color.komaPrimaryButtonBg : Color.komaSubtleFill,
+                                    in: Capsule()
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(studio.isRenderingRaw)
                         }
                     }
-                    .pickerStyle(.menu)
                 }
 
                 VStack(spacing: 6) {
@@ -1609,104 +1774,172 @@ struct RawLabWorkspaceView: View {
                     }
                     Slider(value: evSliderBinding, in: -6...9, step: 1)
                         .tint(.primary)
+                        .disabled(studio.isRenderingRaw)
                 }
 
                 HStack(spacing: 12) {
                     Toggle("Full Size", isOn: $rawFullResolution)
                         .font(.caption.weight(.medium))
                         .tint(.green)
+                        .disabled(studio.isRenderingRaw)
                     Toggle("Save to Photos", isOn: $rawSaveToPhotos)
                         .font(.caption.weight(.medium))
                         .tint(.green)
+                        .disabled(studio.isRenderingRaw)
                 }
 
-                Button {
-                    guard let recipe = activeRawRecipe else { return }
-                    studio.renderLoadedRAF(
-                        recipe: recipe,
-                        exposureEV: Double(rawExposureThirds) / 3.0,
-                        fullResolution: rawFullResolution,
-                        saveToPhotos: rawSaveToPhotos
-                    )
-                } label: {
-                    ZStack {
-                        Text("Render on X-Processor")
-                            .font(.subheadline.weight(.semibold))
-                            .opacity(studio.isRawConvBusy ? 0 : 1)
-                        if studio.isRawConvBusy {
-                            ProgressView().tint(Color.komaPrimaryButtonFg)
+                if studio.isRenderingRaw {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(studio.rawRenderPhase?.label ?? String(localized: "Rendering…"))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                         }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .padding(.horizontal, 12)
+                        .background(Color.komaSubtleFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+                        Button {
+                            studio.cancelRawRender()
+                        } label: {
+                            Text("Cancel")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.komaAlert)
+                                .padding(.horizontal, 16)
+                                .frame(height: 46)
+                                .background(Color.komaAlert.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .foregroundStyle(Color.komaPrimaryButtonFg)
+                } else {
+                    Button {
+                        studio.renderSelectedRAF(
+                            recipes: activeRawRecipes,
+                            exposureEV: Double(rawExposureThirds) / 3.0,
+                            fullResolution: rawFullResolution,
+                            saveToPhotos: rawSaveToPhotos
+                        )
+                    } label: {
+                        Text(renderButtonTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(
+                                canStartRender ? Color.komaPrimaryButtonBg : Color.komaSubtleFill,
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            )
+                            .foregroundStyle(canStartRender ? Color.komaPrimaryButtonFg : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(!canStartRender)
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .disabled(studio.isRawConvBusy || activeRawRecipe == nil)
             }
             .komaCard(cornerRadius: 22, padding: 16)
         }
     }
 
-    @ViewBuilder
-    private var rawPreviewColumn: some View {
-        if studio.renderedOutputs.isEmpty {
-            VStack(spacing: 14) {
-                Image(systemName: "wand.and.rays")
-                    .font(.system(size: 32, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 64, height: 64)
-                    .background(Color.komaSubtleFill, in: Circle())
-                Text(studio.loadedRAFName ?? String(localized: "X-Processor Preview"))
-                    .font(.headline)
-                Text(
-                    studio.loadedRAFResult != nil
-                        ? String(localized: "Choose a film recipe and exposure compensation on the right, then render on your camera's X-Processor.")
-                        : String(localized: "Connect a Fujifilm camera over USB-C and load a .RAF file to see rendered previews here.")
-                )
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
-            }
-            .frame(maxWidth: .infinity, minHeight: 340)
-            .komaCard(cornerRadius: 22, padding: 24)
-        } else {
-            rawRenderedOutputsList
-        }
-    }
-
     private var rawRenderedOutputsList: some View {
         ForEach(studio.renderedOutputs) { output in
-            VStack(alignment: .leading, spacing: 10) {
-                if let img = UIImage(data: output.imageData) {
-                    Image(uiImage: img)
+            RawRenderedOutputCard(
+                output: output,
+                originalPreview: studio.previewImage(forRAFURL: output.sourceRAFURL)
+            )
+        }
+    }
+}
+
+private struct RawRenderedOutputCard: View {
+    let output: RenderedRawOutput
+    let originalPreview: UIImage?
+    @GestureState private var isHoldingOriginal = false
+
+    private var evBadgeText: String? {
+        guard abs(output.exposureEV) > 0.01 else { return nil }
+        return String(format: "%+.1f EV", output.exposureEV)
+    }
+
+    private var holdCompareGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.22, maximumDistance: 20)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($isHoldingOriginal) { value, state, _ in
+                switch value {
+                case .second(true, _):
+                    state = true
+                default:
+                    state = false
+                }
+            }
+    }
+
+    var body: some View {
+        let showingOriginal = isHoldingOriginal && originalPreview != nil
+        VStack(alignment: .leading, spacing: 10) {
+            if let renderedImg = output.previewImage {
+                let displayedImage = (showingOriginal ? originalPreview : nil) ?? renderedImg
+                ZStack(alignment: .topLeading) {
+                    Image(uiImage: displayedImage)
                         .resizable()
                         .scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(output.recipeName)
-                            .font(.subheadline.weight(.bold))
-                        Text("Rendered in \(output.totalMs / 1000, specifier: "%.2f")s")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+
+                    if showingOriginal {
+                        Text("ORIGINAL")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.72), in: Capsule())
+                            .padding(10)
+                            .transition(.opacity)
                     }
-                    Spacer()
-                    ShareLink(item: output.fileURL) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .background(Color.komaSubtleFill, in: Circle())
-                    }
-                    .hoverEffect(.highlight)
                 }
+                .animation(.easeInOut(duration: 0.12), value: showingOriginal)
+                .simultaneousGesture(holdCompareGesture)
             }
-            .komaCard(cornerRadius: 20, padding: 14)
+
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(output.recipeName)
+                        .font(.subheadline.weight(.bold))
+                    HStack(spacing: 6) {
+                        KomaTagPill(
+                            text: output.fullResolution ? String(localized: "Full") : String(localized: "Preview"),
+                            color: .secondary,
+                            monospaced: true
+                        )
+                        if let ev = evBadgeText {
+                            KomaTagPill(text: ev, color: .komaWaiting, monospaced: true)
+                        }
+                        KomaTagPill(
+                            text: String(format: "%.2fs", output.totalMs / 1000),
+                            color: .secondary,
+                            monospaced: true
+                        )
+                        if output.cleanupUnconfirmed {
+                            KomaTagPill(text: String(localized: "Saved · Reconnect"), color: .komaWaiting)
+                        }
+                    }
+                    if originalPreview != nil {
+                        Text("Hold image to compare original")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                Spacer()
+                ShareLink(item: output.fileURL) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .background(Color.komaSubtleFill, in: Circle())
+                }
+                .hoverEffect(.highlight)
+            }
         }
+        .komaCard(cornerRadius: 20, padding: 14)
     }
 }
 
@@ -1762,8 +1995,13 @@ struct FilmStatsWorkspaceView: View {
             allowedContentTypes: [.folder],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                studio.analyzeFolder(url, securityScoped: true)
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    studio.analyzeFolder(url, securityScoped: true)
+                }
+            case .failure(let error):
+                KomaNoticeCenter.shared.showError(error.localizedDescription)
             }
         }
     }
@@ -1826,9 +2064,6 @@ struct FilmStatsWorkspaceView: View {
                 .disabled(studio.isScanningLooks)
             }
 
-            if let err = studio.lookError {
-                Text(err).font(.caption).foregroundStyle(Color.komaAlert)
-            }
         }
         .komaCard(cornerRadius: 22, padding: 16)
     }
@@ -1965,8 +2200,13 @@ struct BackupWorkspaceView: View {
             allowedContentTypes: [.data, .item],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                studio.inspectSettingsFile(at: url, securityScoped: true)
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    studio.inspectSettingsFile(at: url, securityScoped: true)
+                }
+            case .failure(let error):
+                KomaNoticeCenter.shared.showError(error.localizedDescription)
             }
         }
     }
@@ -2033,11 +2273,8 @@ struct BackupWorkspaceView: View {
                 .hoverEffect(.highlight)
             }
 
-            if let status = studio.bleBackupStatus {
-                Text(status).font(.caption.weight(.medium)).foregroundStyle(Color.komaActive)
-            }
-            if let err = studio.bleBackupError {
-                Text(err).font(.caption).foregroundStyle(Color.komaAlert)
+            if studio.isBackingUpBLE, let status = studio.bleBackupStatus {
+                Text(status).font(.caption.weight(.medium)).foregroundStyle(Color.komaWaiting)
             }
         }
         .komaCard(cornerRadius: 22, padding: 16)

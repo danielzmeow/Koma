@@ -12,11 +12,20 @@ import SwiftUI
 struct PairingView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
 
     private var cameras: [DiscoveredCamera] { model.camera.discoveredCameras }
     private var hasCameras: Bool { !cameras.isEmpty }
-    private var radarTint: Color { hasCameras ? .komaActive : .cyan }
+    // Keep `cameras.isEmpty &&` so Simulator DEBUG mock camera discovery remains reachable;
+    // on real hardware, Bluetooth off / unauthorized clears `discoveredCameras`.
+    private var isBluetoothUnavailable: Bool {
+        cameras.isEmpty && (model.camera.state == .bluetoothOff || model.camera.state == .unauthorized)
+    }
+    private var radarTint: Color {
+        if isBluetoothUnavailable { return .komaAlert }
+        return hasCameras ? .komaActive : .cyan
+    }
 
     var body: some View {
         NavigationStack {
@@ -26,15 +35,89 @@ struct PairingView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 22) {
                         radarHeader
-                        if let error = model.camera.connectionError {
-                            Text(error).font(.footnote).foregroundStyle(Color.komaAlert)
+                        if let error = model.camera.connectionError, !model.camera.isConnectionErrorDismissed {
+                            HStack(alignment: .top, spacing: 12) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(Color.komaAlert)
+                                Text(error)
+                                    .font(.footnote)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                Button {
+                                    model.camera.dismissConnectionError()
+                                } label: {
+                                    Text("Dismiss")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .komaCard(cornerRadius: 20, padding: 14)
                         }
                         if model.camera.isPairing {
-                            ProgressView("Connecting…")
+                            HStack(spacing: 12) {
+                                ProgressView()
+                                    .tint(Color.komaWaiting)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Connecting to camera…")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("Confirm the pairing prompt on your camera or iPhone if shown.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .komaCard(cornerRadius: 20, padding: 16)
                         } else if cameras.isEmpty && model.camera.state == .bluetoothOff {
-                            Text("Turn on Bluetooth in Control Center to connect")
+                            HStack(spacing: 12) {
+                                Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                                    .font(.title3)
+                                    .foregroundStyle(Color.komaAlert)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Bluetooth Off")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("Turn on Bluetooth in Control Center to connect")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer()
+                            }
+                            .komaCard(cornerRadius: 20, padding: 16)
                         } else if cameras.isEmpty && model.camera.state == .unauthorized {
-                            Text("Allow Bluetooth access for Koma in Settings")
+                            VStack(spacing: 12) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(Color.komaAlert)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Bluetooth Blocked")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        Text("Allow Bluetooth access for Koma in Settings")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer()
+                                }
+
+                                Button {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                                } label: {
+                                    Text("Open Settings")
+                                }
+                                .buttonStyle(GlassButtonStyle(prominent: false))
+                            }
+                            .komaCard(cornerRadius: 20, padding: 16)
                         } else {
                             discoveredSection
                         }
@@ -44,6 +127,9 @@ struct PairingView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 32)
                     .animation(.smooth(duration: 0.35), value: cameras.count)
+                    .animation(.smooth(duration: 0.28), value: model.camera.isPairing)
+                    .animation(.smooth(duration: 0.28), value: model.camera.connectionError)
+                    .animation(.smooth(duration: 0.28), value: model.camera.state)
                 }
             }
             .navigationTitle("Pair Fujifilm Camera")
@@ -65,18 +151,23 @@ struct PairingView: View {
         VStack(spacing: 14) {
             ZStack {
                 BreatheDiscoveryHalo(
-                    primaryColor: hasCameras ? .komaActive : Color(red: 0.24, green: 0.72, blue: 0.88),
-                    secondaryColor: hasCameras ? .mint : Color(red: 0.36, green: 0.56, blue: 0.96),
+                    primaryColor: isBluetoothUnavailable
+                        ? Color.komaAlert
+                        : (hasCameras ? .komaActive : Color(red: 0.24, green: 0.72, blue: 0.88)),
+                    secondaryColor: isBluetoothUnavailable
+                        ? Color.komaAlert.opacity(0.45)
+                        : (hasCameras ? .mint : Color(red: 0.36, green: 0.56, blue: 0.96)),
                     isFound: hasCameras,
                     isDark: colorScheme == .dark
                 )
                 .frame(width: 220, height: 220)
+                .opacity(isBluetoothUnavailable ? 0.26 : 1)
 
                 CameraHardwareVisual(
                     style: cameras.first.map { CameraAssetCatalog.bodyStyle(for: $0) } ?? .rangefinder,
                     accentTint: radarTint,
                     isLive: hasCameras,
-                    isInactive: false,
+                    isInactive: isBluetoothUnavailable,
                     scale: 0.66,
                     showShadow: true
                 )
@@ -84,12 +175,28 @@ struct PairingView: View {
             .frame(height: 196)
 
             HStack(spacing: 7) {
-                BluetoothGlyph(size: 11)
-                    .foregroundStyle(radarTint)
-                Text(cameras.isEmpty ? String(localized: "Searching Nearby…") : String(localized: "\(cameras.count) Nearby"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .contentTransition(.numericText())
+                if cameras.isEmpty && model.camera.state == .bluetoothOff {
+                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.komaAlert)
+                    Text("Bluetooth Off")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                } else if cameras.isEmpty && model.camera.state == .unauthorized {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.komaAlert)
+                    Text("Bluetooth Blocked")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                } else {
+                    BluetoothGlyph(size: 11)
+                        .foregroundStyle(radarTint)
+                    Text(cameras.isEmpty ? String(localized: "Searching Nearby…") : String(localized: "\(cameras.count) Nearby"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .contentTransition(.numericText())
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)

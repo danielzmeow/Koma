@@ -79,19 +79,44 @@ extension Color {
         dark: komaWhite(0.0)
     )
 
+    private static let komaActiveLight = komaRGB(0.10, 0.64, 0.36)
+    private static let komaActiveDark = komaRGB(0.24, 0.84, 0.50)
+
+    private static let komaWaitingLight = komaRGB(0.84, 0.48, 0.04)
+    private static let komaWaitingDark = komaRGB(0.96, 0.68, 0.24)
+
+    private static let komaAlertLight = komaRGB(0.84, 0.20, 0.20)
+    private static let komaAlertDark = komaRGB(0.96, 0.36, 0.36)
+
     static let komaActive = komaAdaptive(
-        light: komaRGB(0.10, 0.64, 0.36),
-        dark: komaRGB(0.24, 0.84, 0.50)
+        light: komaActiveLight,
+        dark: komaActiveDark
     )
 
     static let komaWaiting = komaAdaptive(
-        light: komaRGB(0.84, 0.48, 0.04),
-        dark: komaRGB(0.96, 0.68, 0.24)
+        light: komaWaitingLight,
+        dark: komaWaitingDark
     )
 
     static let komaAlert = komaAdaptive(
-        light: komaRGB(0.84, 0.20, 0.20),
-        dark: komaRGB(0.96, 0.36, 0.36)
+        light: komaAlertLight,
+        dark: komaAlertDark
+    )
+
+    /// Inverted semantic accents for high-contrast rendering on `komaPrimaryButtonBg` surfaces.
+    static let komaActiveOnPrimary = komaAdaptive(
+        light: komaActiveDark,
+        dark: komaActiveLight
+    )
+
+    static let komaWaitingOnPrimary = komaAdaptive(
+        light: komaWaitingDark,
+        dark: komaWaitingLight
+    )
+
+    static let komaAlertOnPrimary = komaAdaptive(
+        light: komaAlertDark,
+        dark: komaAlertLight
     )
 }
 

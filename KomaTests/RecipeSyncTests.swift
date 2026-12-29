@@ -502,4 +502,60 @@ struct RecipeSyncTests {
         #expect(stagedCalled == true)
         #expect(changedRecord["coverAsset"] is CKAsset)
     }
+
+    @Test func deleteAndRestorePreservesIdentityIndexNoteAndCover() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = RecipeSyncStore(directory: dir, starterRecipes: CameraStudioService.starterRecipes)
+        let r0 = Recipe(name: "First", filmSim: .provia)
+        let target = Recipe(name: "Undo Me", filmSim: .classicChrome, highlight: -1.0, shadow: 1.5)
+        let r2 = Recipe(name: "Last", filmSim: .acros)
+        let coverBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0xDE, 0xAD, 0xBE, 0xEF])
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_700_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_200)
+
+        _ = store.add(r2, now: t0)
+        _ = store.add(target, now: t0)
+        _ = store.add(r0, now: t0)
+        _ = store.saveNote(RecipeNote(favorite: true, category: "Street", cover: coverBytes), for: target, now: t0)
+
+        let originalIndex = try #require(store.entries.firstIndex(where: { $0.recipe == target }))
+        let originalID = store.entries[originalIndex].id
+
+        let (deleteMutation, snapshotOptional) = store.deleteReturningSnapshot(target, now: t1)
+        let snapshot = try #require(snapshotOptional)
+        #expect(deleteMutation.deletedIDs == [originalID])
+        #expect(store.entry(id: originalID) == nil)
+        #expect(store.pendingDeleteDates[originalID] == t1)
+        #expect(!FileManager.default.fileExists(atPath: store.coverFileURL(for: originalID).path))
+
+        let restoreMutation = store.restore(snapshot, now: t2)
+        #expect(restoreMutation.savedIDs == [originalID])
+        #expect(restoreMutation.cancelledDeleteIDs == [originalID])
+        #expect(store.pendingDeleteDates[originalID] == nil)
+        #expect(store.pendingUploadIDs.contains(originalID))
+
+        let restoredIndex = try #require(store.entries.firstIndex(where: { $0.id == originalID }))
+        let restored = store.entries[restoredIndex]
+        #expect(restoredIndex == originalIndex)
+        #expect(restored.id == originalID)
+        #expect(restored.recipe == target)
+        #expect(restored.note.favorite == true)
+        #expect(restored.note.category == "Street")
+        #expect(restored.note.cover == coverBytes)
+        #expect(restored.recipeModifiedAt == t2)
+        #expect(restored.noteModifiedAt == t2)
+        #expect((try Data(contentsOf: store.coverFileURL(for: originalID))) == coverBytes)
+
+        // Ensure sortOrder invariant holds even when a new recipe is inserted before restoring.
+        let rExtra = Recipe(name: "Added During Undo Window", filmSim: .velvia)
+        let (_, extraSnapOpt) = store.deleteReturningSnapshot(r2, now: t2)
+        let extraSnap = try #require(extraSnapOpt)
+        _ = store.add(rExtra, now: t2.addingTimeInterval(1))
+        _ = store.restore(extraSnap, now: t2.addingTimeInterval(2))
+        let orders = store.entries.map(\.sortOrder)
+        #expect(orders == orders.sorted())
+    }
 }

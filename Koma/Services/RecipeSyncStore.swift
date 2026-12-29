@@ -107,6 +107,12 @@ nonisolated struct RecipeSyncMutation: Equatable, Sendable {
     }
 }
 
+nonisolated struct DeletedRecipeSnapshot: Sendable {
+    let index: Int
+    let entry: SyncedRecipeEntry
+    let coverData: Data?
+}
+
 nonisolated struct SavedCloudRecord: Sendable {
     let id: UUID
     let systemFields: Data
@@ -319,6 +325,48 @@ final class RecipeSyncStore {
         let matchingIndices = entries.indices.filter { entries[$0].recipe == recipe }
         guard !matchingIndices.isEmpty else { return RecipeSyncMutation() }
         return delete(at: IndexSet(matchingIndices), now: now)
+    }
+
+    func deleteReturningSnapshot(
+        _ recipe: Recipe,
+        now: Date = .now
+    ) -> (mutation: RecipeSyncMutation, snapshot: DeletedRecipeSnapshot?) {
+        guard let index = entries.firstIndex(where: { $0.recipe == recipe }) else {
+            return (RecipeSyncMutation(), nil)
+        }
+        let entry = entries[index]
+        let coverData = entry.note.cover ?? (try? Data(contentsOf: coverFileURL(for: entry.id)))
+        let normalizedCover = (coverData?.isEmpty == false) ? coverData : nil
+        let snapshot = DeletedRecipeSnapshot(index: index, entry: entry, coverData: normalizedCover)
+        let mutation = delete(at: IndexSet(integer: index), now: now)
+        return (mutation, snapshot)
+    }
+
+    @discardableResult
+    func restore(_ snapshot: DeletedRecipeSnapshot, now: Date = .now) -> RecipeSyncMutation {
+        guard !entries.contains(where: { $0.id == snapshot.entry.id }) else {
+            return RecipeSyncMutation()
+        }
+
+        let id = snapshot.entry.id
+        var restored = snapshot.entry
+        restored.isUntouchedStarter = false
+        restored.note.cover = (snapshot.coverData?.isEmpty == false) ? snapshot.coverData : nil
+        restored.recipeModifiedAt = max(restored.recipeModifiedAt, now)
+        let hasNote = restored.note.favorite || !restored.note.category.isEmpty || restored.note.cover != nil
+        if hasNote {
+            restored.noteModifiedAt = max(restored.noteModifiedAt, now)
+        }
+
+        writeOrRemoveCoverFile(restored.note.cover, for: id)
+        pendingDeleteDates.removeValue(forKey: id)
+        pendingUploadIDs.insert(id)
+
+        let insertionIndex = min(max(snapshot.index, 0), entries.count)
+        entries.insert(restored, at: insertionIndex)
+        sortEntries()
+        persist()
+        return RecipeSyncMutation(savedIDs: [id], deletedIDs: [], cancelledDeleteIDs: [id])
     }
 
     @discardableResult

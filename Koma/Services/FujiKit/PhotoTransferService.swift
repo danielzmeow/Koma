@@ -210,6 +210,8 @@ final class PhotoTransferService: ObservableObject {
     #else
     @Published var selectedRoute: TransferRouteOption = .usb
     #endif
+    enum ConnectionMethod { case usb, manualWifi, bluetooth }
+    private(set) var failedConnectionMethod: ConnectionMethod?
     @Published private(set) var wifiPhase: WifiConnectionPhase = .idle
     @Published private(set) var cameraPrompt: String?
     #if os(iOS)
@@ -267,8 +269,32 @@ final class PhotoTransferService: ObservableObject {
     var selectedLocalFrames: [LocalFrame] {
         frames.filter { selectedLocalIDs.contains($0.id) }
     }
-    @Published private(set) var resultText: String?
+    @Published private(set) var resultText: String? {
+        didSet {
+            if let resultText, !resultText.isEmpty {
+                resultEventID = UUID()
+            } else {
+                resultEventID = nil
+            }
+        }
+    }
+    @Published private(set) var resultEventID: UUID?
+    @Published private(set) var galleryOpenTrigger: UUID?
+    @Published var isCameraGalleryPresented = false
     @Published private(set) var retryFailed: (() -> Void)?
+
+    private var pendingOpenGallery = false
+
+    func requestOpenGallery() {
+        pendingOpenGallery = true
+        galleryOpenTrigger = UUID()
+    }
+
+    func consumePendingOpenGallery() -> Bool {
+        guard pendingOpenGallery else { return false }
+        pendingOpenGallery = false
+        return true
+    }
     private var libraryScan: Task<Void, Never>?
     @Published private(set) var isLoadingLibrary = false
 
@@ -287,7 +313,7 @@ final class PhotoTransferService: ObservableObject {
     private var wifiBackgroundTask: WifiBackgroundTaskHandle?
     private var wifi: CameraWifiSession?
     #endif
-    private var activeUSBSource: ImageCaptureFileSource?
+    private var activeUSBSource: KomaUSBPhotoSource?
     private var activeTask: Task<Void, Never>?
     private var closing: Task<Void, Never>?
     private var thumbnailQueue: [ImportItem] = []
@@ -390,7 +416,10 @@ final class PhotoTransferService: ObservableObject {
                 )
             } catch {
                 guard self.wifi === session else { return }
-                self.connectionFailed(error)
+                switch access {
+                case .manual: self.connectionFailed(error, method: .manualWifi)
+                case .bluetooth: self.connectionFailed(error, method: .bluetooth)
+                }
             }
         }
     }
@@ -401,8 +430,18 @@ final class PhotoTransferService: ObservableObject {
         disconnectCamera()
         lastError = nil
         wifiPhase = .connectingUSB
-        statusMessage = String(localized: "Waiting for USB-C camera (USB CARD READER mode)…")
-        let source = ImageCaptureFileSource()
+        statusMessage = String(localized: "Waiting for camera in USB CARD READER mode…")
+        let source = KomaUSBPhotoSource()
+        source.trace = { [weak self] msg in
+            Task { @MainActor [weak self] in self?.log(msg) }
+        }
+        source.setDisconnectHandler { [weak self, weak source] reason in
+            Task { @MainActor [weak self, weak source] in
+                guard let self, let source, self.activeUSBSource === source else { return }
+                self.log("USB card reader disconnected: \(reason)")
+                self.disconnectCamera()
+            }
+        }
         activeUSBSource = source
         activeTask = Task { [weak self, closing] in
             await closing?.value
@@ -420,7 +459,7 @@ final class PhotoTransferService: ObservableObject {
                     await source.close()
                     return
                 }
-                self.connectionFailed(error)
+                self.connectionFailed(error, method: .usb)
             }
         }
     }
@@ -437,6 +476,7 @@ final class PhotoTransferService: ObservableObject {
         guard let wifi, wifi.id == sessionID else { return }
         log("Camera left Wi-Fi")
         disconnectCamera()
+        KomaNoticeCenter.shared.showWarning(String(localized: "Camera disconnected from Wi-Fi"))
     }
 
     private func holdScreenAwake() {
@@ -498,10 +538,11 @@ final class PhotoTransferService: ObservableObject {
         log("Gallery connected: \(name), \(remoteItems.count) items")
     }
 
-    private func connectionFailed(_ error: Error) {
+    private func connectionFailed(_ error: Error, method: ConnectionMethod) {
         disconnectCamera()
         guard !(error is CancellationError) else { return }
-        let message = String(describing: error)
+        let message = CameraStudioService.describeError(error)
+        failedConnectionMethod = method
         wifiPhase = .failed(message)
         lastError = message
         log("Gallery connection failed: \(message)")
@@ -872,14 +913,14 @@ final class PhotoTransferService: ObservableObject {
             let (failed, extraSkips) = await consumer.value
             lastSummary = summary
             if !summary.interrupted { downloadProgress = 1 }
-            finishBatch(saved: summary.saved.count, skipped: summary.plan.already + extraSkips,
-                        failed: summary.failures.count, cancelled: summary.interrupted || Task.isCancelled)
             if !failed.isEmpty, !Task.isCancelled {
                 let targetSource = retryUnderlying ?? source
                 retryFailed = { [weak self, failed] in
                     self?.importSubset(failed, from: targetSource, folder: folder, clearSelectionOnSuccess: false)
                 }
             }
+            finishBatch(saved: summary.saved.count, skipped: summary.plan.already + extraSkips,
+                        failed: summary.failures.count, cancelled: summary.interrupted || Task.isCancelled)
             return failed
         } catch {
             continuation.finish()
@@ -945,6 +986,7 @@ final class PhotoTransferService: ObservableObject {
         activeUSBSource = nil
         listing = false
         retryFailed = nil
+        pendingOpenGallery = false
         remoteItems = []
         thumbnails = [:]
         thumbnailImages = [:]
@@ -953,6 +995,7 @@ final class PhotoTransferService: ObservableObject {
         #if os(iOS)
         wifiCredentials = nil
         #endif
+        failedConnectionMethod = nil
         wifiPhase = .idle
         if !localImport { statusMessage = nil }
     }
@@ -1141,6 +1184,36 @@ final class PhotoTransferService: ObservableObject {
         }
         groups.sort { $0.day > $1.day }
         return groups
+    }
+}
+
+@MainActor
+extension KomaNoticeCenter {
+    func showTransferResult(
+        for transfer: PhotoTransferService,
+        retryTitle: String = String(localized: "Retry Failed"),
+        duration: Duration = .seconds(2.8)
+    ) {
+        guard let message = transfer.resultText, !message.isEmpty else { return }
+        if transfer.retryFailed != nil, let eventID = transfer.resultEventID {
+            showWarning(
+                message,
+                action: KomaNoticeAction(title: retryTitle) { [weak transfer] in
+                    guard let transfer, transfer.resultEventID == eventID else { return }
+                    transfer.retryFailed?()
+                },
+                duration: .seconds(6.0)
+            )
+        } else {
+            let isCancelled = message == String(localized: "Cancelled")
+                || message.hasPrefix(String(localized: "Stopped"))
+                || (transfer.lastSummary?.interrupted == true)
+            if isCancelled {
+                showInfo(message, duration: duration)
+            } else {
+                showSuccess(message, duration: duration)
+            }
+        }
     }
 }
 

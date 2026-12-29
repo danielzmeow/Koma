@@ -20,6 +20,13 @@ struct GeotagLiveActivityWithSmartStack: Widget {
 }
 
 private extension GeotagActivityAttributes.ContentState {
+    var showsLocationDetails: Bool {
+        switch status {
+        case .ready, .disconnected, .searching, .connecting: return true
+        case .gpsUnavailable, .bluetoothOff, .unauthorized, .paused: return false
+        }
+    }
+
     func displayQuality(isStale: Bool) -> GPSQuality? {
         guard status == .ready else { return nil }
         return isStale && lastSync != nil ? .stale : gpsQuality()
@@ -80,7 +87,8 @@ private enum GeotagLiveActivityConfiguration {
                                     .minimumScaleFactor(0.8)
                             }
 
-                            if let coords = LocationFormatter.compactCoordinateLine(for: state),
+                            if state.showsLocationDetails,
+                               let coords = LocationFormatter.compactCoordinateLine(for: state),
                                state.placeName?.isEmpty == false {
                                 Text(coords)
                                     .font(.system(size: 12.5, weight: .medium, design: .monospaced))
@@ -114,6 +122,7 @@ private enum GeotagLiveActivityConfiguration {
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(tint)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.68)
                 } else {
                     Text(state.compactModelLabel)
                         .font(.system(size: 11.5, weight: .semibold))
@@ -203,7 +212,8 @@ private struct LockScreenBannerView: View {
                     FreshnessMetaView(state: state, isAOD: isAOD)
                 }
 
-                if let coords = LocationFormatter.compactCoordinateLine(for: state),
+                if state.showsLocationDetails,
+                   let coords = LocationFormatter.compactCoordinateLine(for: state),
                    state.placeName?.isEmpty == false {
                     Text(coords)
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
@@ -253,7 +263,8 @@ private struct SmallActivityBannerView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
-            if let coords = LocationFormatter.compactCoordinateLine(for: state, includeAltitude: false),
+            if state.showsLocationDetails,
+               let coords = LocationFormatter.compactCoordinateLine(for: state, includeAltitude: false),
                state.placeName?.isEmpty == false {
                 Text(coords)
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -378,18 +389,20 @@ private struct FreshnessMetaView: View {
     let isAOD: Bool
 
     var body: some View {
-        HStack(spacing: 4) {
-            if state.status == .ready, let acc = state.horizontalAccuracy, acc > 0 {
-                Text("±\(Int(acc.rounded()))m")
-                Text("·")
-                    .foregroundStyle(.tertiary)
+        if state.status == .ready || state.status == .disconnected {
+            HStack(spacing: 4) {
+                if state.status == .ready, let acc = state.horizontalAccuracy, acc > 0 {
+                    Text("±\(Int(acc.rounded()))m")
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+                }
+                freshnessLabel
             }
-            freshnessLabel
+            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(isAOD ? .tertiary : .secondary)
+            .lineLimit(1)
         }
-        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-        .monospacedDigit()
-        .foregroundStyle(isAOD ? .tertiary : .secondary)
-        .lineLimit(1)
     }
 
     @ViewBuilder
@@ -405,7 +418,7 @@ private struct FreshnessMetaView: View {
 private enum LocationFormatter {
     static func primaryLine(for state: GeotagActivityAttributes.ContentState) -> String {
         switch state.status {
-        case .bluetoothOff, .unauthorized, .paused:
+        case .gpsUnavailable, .bluetoothOff, .unauthorized, .paused:
             return state.status.fallbackHint
         case .searching, .connecting:
             if let place = state.placeName, !place.isEmpty { return place }
@@ -466,7 +479,7 @@ private enum ActivityPalette {
     static func tint(for status: GeotagActivityStatus) -> Color {
         switch status {
         case .ready: return active
-        case .searching, .connecting, .disconnected: return waiting
+        case .gpsUnavailable, .searching, .connecting, .disconnected: return waiting
         case .bluetoothOff, .unauthorized: return alert
         case .paused: return muted
         }

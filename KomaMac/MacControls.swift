@@ -816,6 +816,95 @@ struct MacRAFThumbnailCell: View {
     }
 }
 
+// MARK: - Flicker-Free Resizable Trailing Inspector
+
+/// Hosts a resizable trailing inspector pane inside the detail column without
+/// invoking SwiftUI's `.inspector(isPresented:)`, avoiding AppKit's macOS 26
+/// `NSTrackingSeparatorToolbarItem` overflow-chevron jump during toggle animations.
+struct MacTrailingInspectorLayout<Content: View, Inspector: View>: View {
+    let isPresented: Bool
+    let minWidth: CGFloat
+    let idealWidth: CGFloat
+    let maxWidth: CGFloat
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let inspector: () -> Inspector
+
+    @State private var width: CGFloat
+    @State private var dragStartWidth: CGFloat?
+    @State private var isHoveringDivider = false
+
+    init(
+        isPresented: Bool,
+        minWidth: CGFloat = 300,
+        idealWidth: CGFloat = 340,
+        maxWidth: CGFloat = 420,
+        @ViewBuilder content: @escaping () -> Content,
+        @ViewBuilder inspector: @escaping () -> Inspector
+    ) {
+        self.isPresented = isPresented
+        self.minWidth = minWidth
+        self.idealWidth = idealWidth
+        self.maxWidth = maxWidth
+        self.content = content
+        self.inspector = inspector
+        _width = State(initialValue: idealWidth)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if isPresented {
+                Color.komaHairline
+                    .frame(width: 1)
+                    .overlay {
+                        Color.clear
+                            .frame(width: 7)
+                            .contentShape(Rectangle())
+                            .onHover { hovering in
+                                guard hovering != isHoveringDivider else { return }
+                                isHoveringDivider = hovering
+                                if hovering {
+                                    NSCursor.resizeLeftRight.push()
+                                } else {
+                                    NSCursor.pop()
+                                }
+                            }
+                            .gesture(
+                                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                    .onChanged { value in
+                                        let start = dragStartWidth ?? width
+                                        if dragStartWidth == nil {
+                                            dragStartWidth = start
+                                        }
+                                        width = min(maxWidth, max(minWidth, start - value.translation.width))
+                                    }
+                                    .onEnded { _ in
+                                        dragStartWidth = nil
+                                    }
+                            )
+                    }
+                    .onDisappear {
+                        if isHoveringDivider {
+                            isHoveringDivider = false
+                            NSCursor.pop()
+                        }
+                    }
+                    .zIndex(2)
+
+                inspector()
+                    .frame(width: width)
+                    .frame(maxHeight: .infinity)
+                    .clipped()
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        .clipped()
+        .animation(KomaMacMotion.panel, value: isPresented)
+    }
+}
+
 // MARK: - Finder & Pasteboard Actions
 
 enum MacLibraryActions {

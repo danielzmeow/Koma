@@ -65,6 +65,7 @@ struct CameraStatusAccessoryBar: View {
             case .handshaking:
                 return String(localized: "\(modelTitle) · Connecting")
             case .disconnected:
+                if model.camera.requiresManualRetry { return String(localized: "Connection Interrupted") }
                 return String(localized: "\(modelTitle) · Away")
             case .paused:
                 return String(localized: "\(modelTitle) · Paused")
@@ -92,8 +93,10 @@ struct CameraStatusAccessoryBar: View {
         case .connectingPTP:
             return String(localized: "PTP/IP session")
         case .connected:
-            return String(localized: "Tap Transfer to browse")
-        case .failed, .idle:
+            return String(localized: "Tap to open gallery")
+        case .failed(let reason):
+            return reason.isEmpty ? String(localized: "Tap Retry to reconnect") : reason
+        case .idle:
             if paired == nil {
                 return String(localized: "Pair a camera to begin")
             }
@@ -105,7 +108,12 @@ struct CameraStatusAccessoryBar: View {
                 return String(localized: "Sending coordinates to camera")
             }
             if bleState == .disconnected {
-                if let error = model.camera.connectionError { return error }
+                if model.camera.requiresManualRetry {
+                    if selection == .transfer { return String(localized: "Join camera Wi-Fi manually") }
+                    return model.camera.isConnectionErrorDismissed
+                        ? String(localized: "Tap Retry to reconnect")
+                        : model.camera.connectionError ?? ""
+                }
                 return String(localized: "Will reconnect automatically when in range")
             }
             if bleState == .paused {
@@ -117,7 +125,12 @@ struct CameraStatusAccessoryBar: View {
 
     private var statusColor: Color {
         if transfer.isImporting || transfer.wifiPhase.isBusy { return .komaWaiting }
-        if transfer.wifiPhase.isConnected || bleReady { return .komaActive }
+        if case .failed = transfer.wifiPhase { return .komaAlert }
+        if transfer.wifiPhase.isConnected { return .komaActive }
+        if model.camera.requiresManualRetry { return .komaAlert }
+        if bleReady {
+            return selection == .transfer || model.camera.geotagAvailable || model.isDemoMode ? .komaActive : .komaWaiting
+        }
         switch bleState {
         case .bluetoothOff, .unauthorized: return .komaAlert
         case .searching, .connecting, .handshaking, .disconnected: return .komaWaiting
@@ -218,28 +231,45 @@ struct CameraStatusAccessoryBar: View {
         .animation(.smooth(duration: 0.2), value: selectedFrames.count)
     }
 
+    private var statusTextStack: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            TimelineView(.periodic(from: .now, by: 5)) { _ in
+                Text(primaryLine)
+            }
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .contentTransition(.numericText())
+                .animation(.smooth(duration: 0.28), value: primaryLine)
+
+            Text(secondaryLine)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .contentTransition(.numericText())
+                .animation(.smooth(duration: 0.28), value: secondaryLine)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var cameraStatusAccessoryContent: some View {
         HStack(spacing: 10) {
-            leadingGlyph
-
-            VStack(alignment: .leading, spacing: 1) {
-                TimelineView(.periodic(from: .now, by: 5)) { _ in
-                    Text(primaryLine)
+            if transfer.wifiPhase.isConnected {
+                Button {
+                    selection = .transfer
+                    transfer.requestOpenGallery()
+                } label: {
+                    HStack(spacing: 10) {
+                        leadingGlyph
+                        statusTextStack
+                    }
+                    .contentShape(Rectangle())
                 }
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
-                    .animation(.smooth(duration: 0.28), value: primaryLine)
-
-                Text(secondaryLine)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
-                    .animation(.smooth(duration: 0.28), value: secondaryLine)
+                .buttonStyle(.plain)
+            } else {
+                leadingGlyph
+                statusTextStack
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             trailingControl
         }
@@ -286,6 +316,18 @@ struct CameraStatusAccessoryBar: View {
         .frame(width: 18, height: 18)
     }
 
+    private func retryButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text("Retry")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.komaPrimaryButtonFg)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(Color.komaPrimaryButtonBg, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private var trailingControl: some View {
         if transfer.isImporting {
@@ -327,6 +369,24 @@ struct CameraStatusAccessoryBar: View {
                     .komaGlassCapsule(tint: Color.komaAlert, interactive: true)
             }
             .buttonStyle(.plain)
+        } else if case .failed = transfer.wifiPhase {
+            retryButton {
+                selection = .transfer
+                switch transfer.failedConnectionMethod {
+                case .usb:
+                    transfer.selectedRoute = .usb
+                    transfer.connectUSB()
+                case .bluetooth where model.camera.canWakeWifi:
+                    transfer.selectedRoute = .wifi
+                    model.startWifiTransfer(skipBLEWake: false)
+                case .manualWifi, .bluetooth:
+                    onOpenManualWifi()
+                case nil:
+                    break
+                }
+            }
+        } else if model.camera.requiresManualRetry && selection != .transfer {
+            retryButton { model.retryCameraConnection() }
         } else if paired == nil {
             Button(action: onOpenPairing) {
                 Text(String(localized: "Pair"))

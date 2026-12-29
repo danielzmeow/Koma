@@ -218,6 +218,86 @@ extension WirelessTests {
         #expect(fake.record.commands.isEmpty)
     }
 
+    @Test func cameraPromptSurvivesTransientFeedbackAndUndo() async throws {
+        let center = KomaNoticeCenter()
+        let prompt = KomaNotice(tone: .warning, title: "Press MENU/OK", dismissible: false)
+        center.post(prompt)
+        var restored = false
+        center.showUndo("Activity log cleared") { restored = true }
+        let undo = try #require(center.current)
+        #expect(center.visibleNotices == [prompt, undo])
+        center.performAction(for: undo.id)
+        #expect(restored)
+        #expect(center.visibleNotices == [prompt])
+        center.showInfo("Copied", duration: .milliseconds(30))
+        try await wait { center.current?.id == prompt.id }
+        center.showSuccess("Saved", duration: .milliseconds(30))
+        center.dismiss(id: prompt.id)
+        #expect(center.current?.title == "Saved")
+        try await wait { center.visibleNotices.isEmpty }
+    }
+
+    @Test func busyNoticeRetainsCancelWhileTransientFeedbackIsVisible() throws {
+        let center = KomaNoticeCenter()
+        var cancelled = false
+        let busy = KomaNotice(
+            tone: .busy, title: "Connecting",
+            action: KomaNoticeAction(title: "Cancel") { cancelled = true },
+            dismissible: false
+        )
+        center.post(busy)
+        center.showInfo("Copied")
+        center.performAction(for: busy.id)
+        #expect(cancelled)
+        #expect(center.visibleNotices.map(\.title) == ["Copied"])
+    }
+
+    @Test func manualFailureKeepsManualRetryEvenWhenRouteSelectionChanges() async throws {
+        var behavior = FakeFujiWifiCamera.Behavior()
+        behavior.wrongInitGUID = true
+        let fake = FakeFujiWifiCamera(frames: [], behavior: behavior)
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let log = NetworkLog()
+        let service = PhotoTransferService(network: log.network(port))
+        service.connectWifi(.manual(nil, clientName: "Koma"))
+        try await wait { !service.wifiPhase.isBusy }
+        service.selectedRoute = .usb
+        #expect(service.failedConnectionMethod == .manualWifi)
+        #expect(log.events.isEmpty)
+        service.disconnectCamera()
+        #expect(service.failedConnectionMethod == nil)
+    }
+
+    @Test func staleRetryNoticeCannotCancelANewConnection() async throws {
+        var frame = FakeFujiWifiCamera.sampleCard(todayCount: 1, olderCount: 0, jpegBytes: 4096)[0]
+        frame.name = "INVALID-\(UUID().uuidString).JPG"
+        frame.data = Data(repeating: 0, count: 4096)
+        frame.resized = nil
+        let fake = FakeFujiWifiCamera(frames: [frame])
+        let port = try await fake.start()
+        defer { fake.stop() }
+        let log = NetworkLog()
+        let service = PhotoTransferService(network: log.network(port))
+        defer { service.disconnectCamera() }
+        service.connectWifi(.manual(nil, clientName: "Koma"))
+        try await wait { service.wifiPhase.isConnected }
+        service.selectAllRemote()
+        service.downloadSelected()
+        try await wait { !service.isImporting }
+        try #require(service.retryFailed != nil)
+        let notices = KomaNoticeCenter()
+        notices.showTransferResult(for: service)
+        let notice = try #require(notices.current)
+        try #require(notice.action != nil)
+        service.connectWifi(.manual(nil, clientName: "Koma"))
+        notices.performAction(for: notice.id)
+        #expect(!service.isImporting)
+        #expect(service.wifiPhase.isBusy)
+        try await wait { service.wifiPhase.isConnected }
+        #expect(log.events.isEmpty)
+    }
+
     @Test func wakeAndBackupCannotOverlap() async throws {
         let fake = FakeFujiBLECamera(scenario: .busy)
         try await fake.connect(pairing: true, timeout: .seconds(1))

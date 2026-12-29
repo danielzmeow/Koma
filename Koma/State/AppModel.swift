@@ -30,6 +30,19 @@ final class ActivityLogStore: ObservableObject {
         lines.removeAll()
     }
 
+    @discardableResult
+    func clearWithUndo() -> [String] {
+        let snapshot = lines
+        lines.removeAll()
+        return snapshot
+    }
+
+    func restore(_ snapshot: [String]) {
+        guard !snapshot.isEmpty else { return }
+        let combined = snapshot + lines
+        lines = combined.count > 1000 ? Array(combined.suffix(1000)) : combined
+    }
+
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"
@@ -139,6 +152,7 @@ final class AppModel: ObservableObject {
     func terminate() {
         location.stop()
         transfer.disconnectWifi()
+        studio.shutdownForTermination()
         camera.shutdownForTermination()
         liveActivity.endSynchronouslyForTermination()
     }
@@ -161,6 +175,17 @@ final class AppModel: ObservableObject {
 
     func toggleBackgroundActive() {
         setBackgroundActive(!isBackgroundActive)
+    }
+
+    func retryCameraConnection() {
+        guard !isDemoMode, camera.pairedCamera != nil else { return }
+        guard camera.state == .disconnected || camera.state == .paused else { return }
+        if !isBackgroundActive {
+            setBackgroundActive(true)
+        } else {
+            camera.retryConnection()
+            startLiveActivityIfPaired()
+        }
     }
 
     func toggleBackgroundActiveFromIntent() {
@@ -282,7 +307,7 @@ final class AppModel: ObservableObject {
 
     private func activityStatus(for state: CameraConnectionState) -> GeotagActivityStatus {
         switch state {
-        case .ready: return camera.geotagAvailable || isDemoMode ? .ready : .paused
+        case .ready: return camera.geotagAvailable || isDemoMode ? .ready : .gpsUnavailable
         case .searching: return .searching
         case .connecting, .handshaking: return .connecting
         case .disconnected: return .disconnected

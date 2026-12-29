@@ -18,9 +18,10 @@ private final class NoopRecipeCloudSync: RecipeCloudSyncing {
     func handleForegroundActivation() {}
 }
 
-/// Minimal in-memory PTPTransport simulating a Fujifilm camera in USB RAW CONV./BACKUP RESTORE mode
-/// with C1–C7 custom slots and live C0 look properties.
-private final class FakeUSBPTPTransport: PTPTransport, Sendable {
+/// Minimal in-memory simulated PTPTransport emulating a Fujifilm camera in
+/// USB RAW CONV./BACKUP RESTORE mode with C1–C7 custom slots, live C0 look
+/// properties, and in-camera RAW conversion.
+private final class FakeUSBPTPTransport: SimulatedRAWTransport, USBDisconnectNotifying, Sendable {
     struct State {
         var model: String
         var firmware: String
@@ -33,26 +34,70 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
         var writePropCalls = 0
         var openCalls = 0
         var closeCalls = 0
+        var sendObject2Calls = 0
+        var startConversionCalls = 0
+        var deleteObjectCalls = 0
         var activeTransacts = 0
         var maxConcurrentTransacts = 0
         var uploadedRAF: Data?
         var profile: Data = FakeRawConvCamera.sampleProfile()
         var pendingRenderHandle: UInt32?
         var nextHandle: UInt32 = 0x9000_0001
-        var renderBytes: Data = FakeRawConvCamera.tinyJPEG(width: 3888, height: 2592)
+        var renderBytes: Data = FakeRawConvCamera.Config().renderBytes
+        var loseDeleteReply = false
+        var supportsSlotEditing = true
+        var failOnLivePropWrite = false
+        var disconnectHandler: (@Sendable (String) -> Void)?
+        var onStartConversion: (@Sendable (Int) async throws -> Void)?
+        var onDeleteObject: (@Sendable () async throws -> Void)?
+        var onSelectSlot: (@Sendable (Int) async throws -> Void)?
     }
 
     private let state: Mutex<State>
     private let transactDelay: Duration?
+    private let openDelay: Duration?
+    private let nextTransaction = Mutex<(@Sendable () async throws -> Void)?>(nil)
+
+    func interceptNextTransaction(_ operation: @escaping @Sendable () async throws -> Void) {
+        nextTransaction.withLock { $0 = operation }
+    }
+
+    func setOnStartConversion(_ hook: (@Sendable (Int) async throws -> Void)?) {
+        state.withLock { $0.onStartConversion = hook }
+    }
+
+    func setOnDeleteObject(_ hook: (@Sendable () async throws -> Void)?) {
+        state.withLock { $0.onDeleteObject = hook }
+    }
+
+    func setOnSelectSlot(_ hook: (@Sendable (Int) async throws -> Void)?) {
+        state.withLock { $0.onSelectSlot = hook }
+    }
+
+    func setLoseDeleteReply(_ lose: Bool) {
+        state.withLock { $0.loseDeleteReply = lose }
+    }
+
+    func setFailOnLivePropWrite(_ fail: Bool) {
+        state.withLock { $0.failOnLivePropWrite = fail }
+    }
+
+    func mutateSerial(to newSerial: String) {
+        state.withLock { $0.serial = newSerial }
+    }
 
     init(
         model: String,
         firmware: String,
         serial: String = "SN-TEST-001",
-        transactDelay: Duration? = nil
+        supportsSlotEditing: Bool = true,
+        transactDelay: Duration? = nil,
+        openDelay: Duration? = nil
     ) {
         self.transactDelay = transactDelay
+        self.openDelay = openDelay
         var initial = State(model: model, firmware: firmware, serial: serial)
+        initial.supportsSlotEditing = supportsSlotEditing
         for slot in 1...7 {
             let baseRecipe = Recipe(
                 name: "Slot \(slot)",
@@ -89,6 +134,9 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
     var writePropCalls: Int { state.withLock { $0.writePropCalls } }
     var openCalls: Int { state.withLock { $0.openCalls } }
     var closeCalls: Int { state.withLock { $0.closeCalls } }
+    var sendObject2Calls: Int { state.withLock { $0.sendObject2Calls } }
+    var startConversionCalls: Int { state.withLock { $0.startConversionCalls } }
+    var deleteObjectCalls: Int { state.withLock { $0.deleteObjectCalls } }
     var maxConcurrentTransacts: Int { state.withLock { $0.maxConcurrentTransacts } }
 
     func mutateSlotName(_ slot: Int, to name: String) {
@@ -99,8 +147,20 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
         state.withLock { $0.liveProps[id] }
     }
 
+    func setDisconnectHandler(_ handler: (@Sendable (String) -> Void)?) {
+        state.withLock { $0.disconnectHandler = handler }
+    }
+
+    func simulateUnexpectedDisconnect(_ reason: String = "Camera disconnected from USB-C.") {
+        let handler = state.withLock { $0.disconnectHandler }
+        handler?(reason)
+    }
+
     func open(timeout: Duration) async throws {
         state.withLock { $0.openCalls += 1 }
+        if let openDelay {
+            try await Task.sleep(for: openDelay)
+        }
     }
 
     func close() async {
@@ -119,6 +179,11 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
                 s.activeTransacts -= 1
             }
         }
+        let intercept = nextTransaction.withLock { operation in
+            defer { operation = nil }
+            return operation
+        }
+        try await intercept?()
         if let transactDelay {
             try await Task.sleep(for: transactDelay)
         }
@@ -140,13 +205,15 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
                     FujiRawConverter.Op.sendObjectInfo,
                     FujiRawConverter.Op.sendObject2,
                 ]
-                info.properties = [
+                var props: [UInt16] = [
                     FujiProp.usbMode,
-                    FujiProp.slot,
-                    FujiProp.name,
                     FujiRawConverter.Prop.startConversion,
                     FujiRawConverter.Prop.profile,
-                ] + FujiProp.slotBlock + Array(LiveLook.writableCodes)
+                ]
+                if s.supportsSlotEditing {
+                    props += [FujiProp.slot, FujiProp.name] + FujiProp.slotBlock + Array(LiveLook.writableCodes)
+                }
+                info.properties = props
                 return info.encoded()
             }
             return PTPResult(code: PTP.Response.ok, data: data)
@@ -156,6 +223,12 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
                 return PTPResult(code: PTP.Response.parameterNotSupported)
             }
             let propID = UInt16(truncatingIfNeeded: rawID)
+            let rejectUnadvertisedSlot: Bool = state.withLock { s in
+                propID == FujiProp.slot && !s.supportsSlotEditing
+            }
+            if rejectUnadvertisedSlot {
+                throw CameraError.transport("Unadvertised property 0xD18C rejected by ImageCaptureCore")
+            }
             let value: Data? = state.withLock { s in
                 if propID == FujiProp.usbMode {
                     return PTPPack.u16(6)
@@ -164,13 +237,13 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
                     return s.uploadedRAF != nil ? s.profile : nil
                 }
                 if propID == FujiProp.slot {
-                    return PTPPack.u16(s.selectedSlot)
+                    return s.supportsSlotEditing ? PTPPack.u16(s.selectedSlot) : nil
                 }
                 if propID == FujiProp.name {
-                    return s.slotNames[s.selectedSlot]
+                    return s.supportsSlotEditing ? s.slotNames[s.selectedSlot] : nil
                 }
                 if FujiProp.slotBlock.contains(propID) {
-                    return s.slotProps[s.selectedSlot]?[propID]
+                    return s.supportsSlotEditing ? s.slotProps[s.selectedSlot]?[propID] : nil
                 }
                 return s.liveProps[propID]
             }
@@ -184,6 +257,25 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
                 return PTPResult(code: PTP.Response.parameterNotSupported)
             }
             let propID = UInt16(truncatingIfNeeded: rawID)
+            if propID == FujiRawConverter.Prop.startConversion {
+                let (callNumber, hook): (Int, (@Sendable (Int) async throws -> Void)?) = state.withLock { s in
+                    s.startConversionCalls += 1
+                    return (s.startConversionCalls, s.onStartConversion)
+                }
+                try await hook?(callNumber)
+            }
+            if propID == FujiProp.slot {
+                let (nextCount, hook): (Int, (@Sendable (Int) async throws -> Void)?) = state.withLock { s in
+                    (s.selectSlotCalls + 1, s.onSelectSlot)
+                }
+                try await hook?(nextCount)
+            }
+            if LiveLook.writableCodes.contains(propID), !FujiProp.slotBlock.contains(propID) {
+                let shouldFail = state.withLock { $0.failOnLivePropWrite }
+                if shouldFail {
+                    throw CameraError.disconnected("unplugged during live apply")
+                }
+            }
             let ok: Bool = state.withLock { s in
                 if propID == FujiRawConverter.Prop.profile {
                     guard s.uploadedRAF != nil, dataOut.count == s.profile.count else { return false }
@@ -231,6 +323,7 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
                 return PTPResult(code: PTP.Response.generalError)
             }
             state.withLock { s in
+                s.sendObject2Calls += 1
                 s.uploadedRAF = dataOut
                 s.profile = FakeRawConvCamera.sampleProfile()
                 s.pendingRenderHandle = nil
@@ -258,10 +351,20 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
             return PTPResult(code: PTP.Response.ok, data: bytes)
 
         case FujiRawConverter.Op.deleteObject:
-            state.withLock { s in
+            let hook = state.withLock { $0.onDeleteObject }
+            try await hook?()
+            let shouldLose = state.withLock { s -> Bool in
+                s.deleteObjectCalls += 1
+                if s.loseDeleteReply {
+                    return true
+                }
                 if let h = params.first, s.pendingRenderHandle == h {
                     s.pendingRenderHandle = nil
                 }
+                return false
+            }
+            if shouldLose {
+                throw CameraError.disconnected("lost DeleteObject reply")
             }
             return PTPResult(code: PTP.Response.ok)
 
@@ -274,6 +377,14 @@ private final class FakeUSBPTPTransport: PTPTransport, Sendable {
 @MainActor
 @Suite(.serialized)
 struct USBSlotTests {
+    private static let fastRawTiming = FujiRawConverter.Timing(
+        pollInterval: .milliseconds(5),
+        renderTimeout: .seconds(5),
+        uploadTimeout: .seconds(5),
+        downloadTimeout: .seconds(5),
+        commandTimeout: .seconds(5)
+    )
+
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("KomaUSBSlotTests-\(UUID().uuidString)", isDirectory: true)
@@ -283,7 +394,8 @@ struct USBSlotTests {
 
     private func makeStudio(
         dir: URL,
-        transport: FakeUSBPTPTransport
+        transport: FakeUSBPTPTransport,
+        rendersDirectory: URL? = nil
     ) -> CameraStudioService {
         let suite = "KomaUSBSlotTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -292,28 +404,12 @@ struct USBSlotTests {
         return CameraStudioService(
             recipeDirectory: dir.appendingPathComponent("Recipes", isDirectory: true),
             backupsDirectory: dir.appendingPathComponent("Backups", isDirectory: true),
+            rendersDirectory: rendersDirectory ?? dir.appendingPathComponent("Renders", isDirectory: true),
             defaults: defaults,
             cloudSyncFactory: { _ in NoopRecipeCloudSync() },
-            usbLinkFactory: { log in
-                CameraLink(transport: transport, timing: .immediate, searchTimeout: .seconds(5), log: log)
-            }
-        )
-    }
-
-    private func makeSharedTransportStudio(
-        dir: URL,
-        transport: FakeUSBPTPTransport
-    ) -> CameraStudioService {
-        let suite = "KomaUSBSharedTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set(false, forKey: "koma.recipes.icloudSyncEnabled")
-        return CameraStudioService(
-            recipeDirectory: dir.appendingPathComponent("Recipes", isDirectory: true),
-            backupsDirectory: dir.appendingPathComponent("Backups", isDirectory: true),
-            defaults: defaults,
-            cloudSyncFactory: { _ in NoopRecipeCloudSync() },
-            usbTransportFactory: { transport }
+            usbTransportFactory: { transport },
+            slotTiming: .immediate,
+            rawTiming: Self.fastRawTiming
         )
     }
 
@@ -338,6 +434,7 @@ struct USBSlotTests {
         #expect(CameraStudioService.describeError(RawConvError.noRafLoaded) == RawConvError.noRafLoaded.description)
         #expect(CameraStudioService.describeError(ImportError.noCamera("Missing")) == "Missing")
         #expect(CameraStudioService.describeError(FujiBLEError.notPaired) == FujiBLEError.notPaired.description)
+        #expect(CameraStudioService.describeError(SharedCameraSessionError.identityChanged) == SharedCameraSessionError.identityChanged.errorDescription)
     }
 
     @Test func xe5VerifiedFirmwareWritesAndRestoresSlotCleanly() async throws {
@@ -348,7 +445,7 @@ struct USBSlotTests {
         let studio = makeStudio(dir: dir, transport: transport)
 
         studio.connectUSBRecipes()
-        let connected = await waitUntil { studio.isUSBConnected && !studio.isConnectingUSB }
+        let connected = await waitUntil { studio.isUSBConnected && !studio.isUSBBusy }
         #expect(connected)
         #expect(studio.slotError == nil)
         #expect(studio.usbCameraModel == "X-E5")
@@ -389,6 +486,7 @@ struct USBSlotTests {
         #expect(restored)
         #expect(studio.slotError == nil)
         #expect(studio.cameraSlots.first(where: { $0.slot == 1 })?.name == "Slot 1")
+        #expect(transport.openCalls == 1)
 
         await studio.disconnectUSBRecipes()
     }
@@ -401,7 +499,7 @@ struct USBSlotTests {
         let x100viStudio = makeStudio(dir: dir.appendingPathComponent("x100vi"), transport: x100viTransport)
 
         x100viStudio.connectUSBRecipes()
-        let x100viConnected = await waitUntil { x100viStudio.isUSBConnected && !x100viStudio.isConnectingUSB }
+        let x100viConnected = await waitUntil { x100viStudio.isUSBConnected && !x100viStudio.isUSBBusy }
         #expect(x100viConnected)
         #expect(x100viStudio.usbWriteStatus == .verified)
 
@@ -423,11 +521,11 @@ struct USBSlotTests {
         #expect(x100viTransport.livePropValue(LiveProps.filmSimulation.code) == originalSim)
         await x100viStudio.disconnectUSBRecipes()
 
-        // FujiKit v0.3.0 intentionally gates live C0 looks to X100VI; X-E5 should surface a readable error.
+        // FujiKit gates live C0 looks to X100VI; X-E5 surfaces a readable error in pre-flight without killing the session.
         let xe5Transport = FakeUSBPTPTransport(model: "X-E5", firmware: "1.12", serial: "XE5-LIVE")
         let xe5Studio = makeStudio(dir: dir.appendingPathComponent("xe5"), transport: xe5Transport)
         xe5Studio.connectUSBRecipes()
-        let xe5Connected = await waitUntil { xe5Studio.isUSBConnected && !xe5Studio.isConnectingUSB }
+        let xe5Connected = await waitUntil { xe5Studio.isUSBConnected && !xe5Studio.isUSBBusy }
         #expect(xe5Connected)
 
         xe5Studio.applyLiveLook(recipe)
@@ -436,6 +534,7 @@ struct USBSlotTests {
         let liveError = try #require(xe5Studio.slotError)
         #expect(liveError.contains("X-E5"))
         #expect(!liveError.contains("CameraError error 4"))
+        #expect(xe5Studio.isUSBConnected)
         await xe5Studio.disconnectUSBRecipes()
     }
 
@@ -447,7 +546,7 @@ struct USBSlotTests {
         let studio = makeStudio(dir: dir, transport: transport)
 
         studio.connectUSBRecipes()
-        let connected = await waitUntil { studio.isUSBConnected && !studio.isConnectingUSB }
+        let connected = await waitUntil { studio.isUSBConnected && !studio.isUSBBusy }
         #expect(connected)
         #expect(studio.usbWriteStatus == .readOnly)
         #expect(studio.slotStatusMessage?.contains("Read-only") == true)
@@ -467,6 +566,8 @@ struct USBSlotTests {
         #expect(studio.lastSlotBackupURL == nil)
         #expect(transport.selectSlotCalls == selectsBeforeApply)
         #expect(transport.writePropCalls == writesBeforeApply)
+        // Pre-flight rejection keeps the live SharedCameraSession intact.
+        #expect(studio.isUSBConnected)
 
         await studio.disconnectUSBRecipes()
     }
@@ -479,7 +580,7 @@ struct USBSlotTests {
         let studio = makeStudio(dir: dir, transport: transport)
 
         studio.connectUSBRecipes()
-        let connected = await waitUntil { studio.isUSBConnected && !studio.isConnectingUSB }
+        let connected = await waitUntil { studio.isUSBConnected && !studio.isUSBBusy }
         #expect(connected)
 
         // Simulate physical dial change on the body while SlotReview was on screen.
@@ -494,16 +595,18 @@ struct USBSlotTests {
         #expect(studio.slotError == "Slot changed. Reconnect to review the new values.")
         #expect(studio.lastSlotBackupURL == nil)
         #expect(transport.writePropCalls == writesBeforeApply)
+        // Session retired cleanly instead of leaving a zombie Connected badge.
+        #expect(!studio.isUSBConnected)
 
         await studio.disconnectUSBRecipes()
     }
 
-    @Test func recipesConnectionIsReusedByRawLabOverSingleUSBTransport() async throws {
+    @Test func recipesConnectionIsReusedByRawLabOverSingleSharedCameraSession() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-SHARED")
-        let studio = makeSharedTransportStudio(dir: dir, transport: transport)
+        let studio = makeStudio(dir: dir, transport: transport)
 
         studio.connectUSBRecipes()
         let ready = await waitUntil { studio.isUSBConnected && studio.rawConvCameraInfo != nil && !studio.isUSBBusy }
@@ -517,35 +620,41 @@ struct USBSlotTests {
         studio.connectRawConverter()
         #expect(transport.openCalls == 1)
 
-        // Load and render a .RAF using the already-open shared USB session.
+        // Select and render a .RAF using the already-open SharedCameraSession.
         let rafURL = dir.appendingPathComponent("DSCF0001.RAF")
         try FakeRawConvCamera.tinyRAF(model: "X100VI").write(to: rafURL)
-        studio.loadRAFForConversion(url: rafURL, securityScoped: false)
-        let loaded = await waitUntil { studio.loadedRAFResult != nil && !studio.isUSBBusy }
-        #expect(loaded)
-        #expect(studio.rawConvError == nil)
+        studio.selectRAF(url: rafURL, securityScoped: false)
+        let selected = await waitUntil { studio.selectedRAF?.url == rafURL && !studio.isInspectingSelectedRAF }
+        #expect(selected)
+        #expect(studio.selectedRAF?.cameraModel == "X100VI")
+        #expect(studio.selectedRAF?.isValidRAF == true)
 
         let recipe = Recipe(name: "Classic Cuban", filmSim: .classicNeg, dynamicRange: .dr100)
-        studio.renderLoadedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+        studio.renderSelectedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
         let rendered = await waitUntil { !studio.renderedOutputs.isEmpty && !studio.isUSBBusy }
         #expect(rendered)
         #expect(studio.rawConvError == nil)
         #expect(transport.openCalls == 1)
+        #expect(transport.sendObject2Calls == 1)
+        #expect(transport.deleteObjectCalls == 1)
 
-        // Disconnecting from RAW Lab closes the single shared session and clears both workspaces.
+        // Disconnecting from RAW Lab closes the single SharedCameraSession and clears both workspaces,
+        // while keeping offline-first selectedRAF and renderedOutputs intact.
         await studio.disconnectRawConverter()
         #expect(transport.closeCalls == 1)
         #expect(!studio.isUSBConnected)
         #expect(studio.rawConvCameraInfo == nil)
         #expect(studio.cameraSlots.isEmpty)
+        #expect(studio.selectedRAF?.url == rafURL)
+        #expect(studio.renderedOutputs.count == 1)
     }
 
-    @Test func rawLabConnectionIsReusedByRecipesOverSingleUSBTransport() async throws {
+    @Test func rawLabConnectionIsReusedByRecipesOverSingleSharedCameraSession() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let transport = FakeUSBPTPTransport(model: "X-E5", firmware: "1.12", serial: "XE5-SHARED")
-        let studio = makeSharedTransportStudio(dir: dir, transport: transport)
+        let studio = makeStudio(dir: dir, transport: transport)
 
         studio.connectRawConverter()
         let ready = await waitUntil { studio.rawConvCameraInfo != nil && studio.isUSBConnected && !studio.isUSBBusy }
@@ -569,29 +678,719 @@ struct USBSlotTests {
         #expect(studio.rawConvCameraInfo == nil)
     }
 
-    @Test func sharedTransportSerializesConcurrentTransactions() async throws {
+    @Test func offlineRAFSelectionParsesRAFHeaderAndPreFlightDetectsModelMismatch() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-MISMATCH")
+        let studio = makeStudio(dir: dir, transport: transport)
+
+        // 1. Offline selection before connecting USB.
+        let xt5RAF = dir.appendingPathComponent("XT5_SHOT.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X-T5", size: 8192).write(to: xt5RAF)
+        studio.selectRAF(url: xt5RAF, securityScoped: false)
+        let parsed = await waitUntil { studio.selectedRAF?.url == xt5RAF && !studio.isInspectingSelectedRAF }
+        #expect(parsed)
+        #expect(studio.selectedRAF?.cameraModel == "X-T5")
+        #expect(studio.selectedRAF?.isValidRAF == true)
+        #expect(studio.selectedRAF?.fileSize == 8192)
+        #expect(studio.selectedRAFModelMismatch == nil)
+
+        // 2. Non-RAF file is flagged invalid locally.
+        let badFile = dir.appendingPathComponent("NOT_A_RAF.RAF")
+        try Data("not a fujifilm raw file".utf8).write(to: badFile)
+        studio.selectRAF(url: badFile, securityScoped: false)
+        let parsedBad = await waitUntil { studio.selectedRAF?.url == badFile && !studio.isInspectingSelectedRAF }
+        #expect(parsedBad)
+        #expect(studio.selectedRAF?.isValidRAF == false)
+        #expect(studio.selectedRAF?.cameraModel == nil)
+
+        // 3. Re-select X-T5 RAF and connect X100VI: pre-flight flags model mismatch and blocks upload
+        // without retiring the live SharedCameraSession.
+        studio.selectRAF(url: xt5RAF, securityScoped: false)
+        let reselected = await waitUntil { studio.selectedRAF?.url == xt5RAF && !studio.isInspectingSelectedRAF }
+        #expect(reselected)
+
+        studio.connectRawConverter()
+        let connected = await waitUntil { studio.rawConvCameraInfo != nil && !studio.isUSBBusy }
+        #expect(connected)
+
+        let mismatch = try #require(studio.selectedRAFModelMismatch)
+        #expect(mismatch.rafModel == "X-T5")
+        #expect(mismatch.cameraModel == "X100VI")
+
+        let recipe = Recipe(name: "Street Chrome", filmSim: .classicChrome, dynamicRange: .dr100)
+        studio.renderSelectedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+        #expect(studio.rawConvError?.contains("X-T5") == true)
+        #expect(studio.rawConvError?.contains("X100VI") == true)
+        #expect(transport.sendObject2Calls == 0)
+        #expect(studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo != nil)
+
+        await studio.disconnectRawConverter()
+    }
+
+    @Test func singleUploadMultiRecipeBatchRendersSequentiallyAndPersistsViaBeforeCleanup() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-BATCH")
+        let studio = makeStudio(dir: dir, transport: transport)
+
+        let rafURL = dir.appendingPathComponent("BRACKET.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X100VI").write(to: rafURL)
+        studio.selectRAF(url: rafURL, securityScoped: false)
+        let selected = await waitUntil { studio.selectedRAF?.url == rafURL && !studio.isInspectingSelectedRAF }
+        #expect(selected)
+
+        studio.connectRawConverter()
+        let connected = await waitUntil { studio.rawConvCameraInfo != nil && !studio.isUSBBusy }
+        #expect(connected)
+
+        let batch = [
+            Recipe(name: "Street Chrome", filmSim: .classicChrome, dynamicRange: .dr100),
+            Recipe(name: "Classic Cuban", filmSim: .classicNeg, dynamicRange: .dr100),
+            Recipe(name: "Acros Street", filmSim: .acrosR, dynamicRange: .dr100),
+        ]
+
+        studio.renderSelectedRAF(recipes: batch, exposureEV: 2.0 / 3.0, fullResolution: true, saveToPhotos: false)
+        let finished = await waitUntil { studio.renderedOutputs.count == 3 && !studio.isUSBBusy }
+        #expect(finished)
+        #expect(studio.rawConvError == nil)
+        #expect(transport.openCalls == 1)
+        #expect(transport.sendObject2Calls == 1)
+        #expect(transport.startConversionCalls == 3)
+        #expect(transport.deleteObjectCalls == 3)
+        #expect(studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo != nil)
+
+        let uniqueURLs = Set(studio.renderedOutputs.map(\.fileURL))
+        #expect(uniqueURLs.count == 3)
+        for output in studio.renderedOutputs {
+            #expect(FileManager.default.fileExists(atPath: output.fileURL.path))
+            #expect(output.previewImage != nil)
+            #expect(output.thumbnailImage != nil)
+            #expect(output.byteCount > 0)
+            #expect(output.fullResolution == true)
+            #expect(abs(output.exposureEV - (2.0 / 3.0)) < 0.001)
+            #expect(output.sourceRAFURL == rafURL)
+            #expect(output.cleanupUnconfirmed == false)
+        }
+
+        await studio.disconnectRawConverter()
+    }
+
+    @Test func beforeCleanupFailureLeavesCameraObjectIntactAndRetiresSession() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Put a regular file where rendersDirectory expects a folder so beforeCleanup fails I/O.
+        let blockedRendersPath = dir.appendingPathComponent("RendersBlocked")
+        try Data("not a directory".utf8).write(to: blockedRendersPath)
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-CLEANUP-FAIL")
+        let studio = makeStudio(dir: dir, transport: transport, rendersDirectory: blockedRendersPath)
+
+        let rafURL = dir.appendingPathComponent("DSCF0002.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X100VI").write(to: rafURL)
+        studio.selectRAF(url: rafURL, securityScoped: false)
+        #expect(await waitUntil { studio.selectedRAF?.url == rafURL && !studio.isInspectingSelectedRAF })
+
+        studio.connectRawConverter()
+        #expect(await waitUntil { studio.rawConvCameraInfo != nil && !studio.isUSBBusy })
+
+        let recipe = Recipe(name: "Classic Cuban", filmSim: .classicNeg, dynamicRange: .dr100)
+        studio.renderSelectedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+        let settled = await waitUntil { studio.rawConvError != nil && !studio.isUSBBusy }
+        #expect(settled)
+        #expect(transport.sendObject2Calls == 1)
+        #expect(transport.deleteObjectCalls == 0)
+        #expect(studio.renderedOutputs.isEmpty)
+        #expect(!studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo == nil)
+    }
+
+    @Test func cancelMidBatchPreservesEarlierCompletedRenders() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-CANCEL-BATCH")
+        let secondStarted = Mutex(false)
+        transport.setOnStartConversion { call in
+            if call == 2 {
+                secondStarted.withLock { $0 = true }
+                try await Task.sleep(for: .seconds(10))
+            }
+        }
+
+        let studio = makeStudio(dir: dir, transport: transport)
+        let rafURL = dir.appendingPathComponent("MIDCANCEL.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X100VI").write(to: rafURL)
+        studio.selectRAF(url: rafURL, securityScoped: false)
+        #expect(await waitUntil { studio.selectedRAF?.url == rafURL && !studio.isInspectingSelectedRAF })
+
+        studio.connectRawConverter()
+        #expect(await waitUntil { studio.rawConvCameraInfo != nil && !studio.isUSBBusy })
+
+        let batch = [
+            Recipe(name: "First Look", filmSim: .classicChrome, dynamicRange: .dr100),
+            Recipe(name: "Second Look", filmSim: .classicNeg, dynamicRange: .dr100),
+            Recipe(name: "Third Look", filmSim: .acrosR, dynamicRange: .dr100),
+        ]
+        studio.renderSelectedRAF(recipes: batch, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+
+        let reachedSecond = await waitUntil {
+            secondStarted.withLock { $0 } && studio.renderedOutputs.count == 1
+        }
+        #expect(reachedSecond)
+
+        studio.cancelRawRender()
+        let settled = await waitUntil { !studio.isRenderingRaw && !studio.isUSBBusy }
+        #expect(settled)
+        #expect(studio.renderedOutputs.count == 1)
+        #expect(studio.renderedOutputs.first?.recipeName == "First Look")
+        if let savedURL = studio.renderedOutputs.first?.fileURL {
+            #expect(FileManager.default.fileExists(atPath: savedURL.path))
+        }
+        #expect(studio.rawConvError == nil)
+        #expect(!studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo == nil)
+    }
+
+    @Test func cleanupUnconfirmedPreservesSavedOutputAndResetsConnectionStateCleanly() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-LOST-DEL")
+        transport.setLoseDeleteReply(true)
+        let studio = makeStudio(dir: dir, transport: transport)
+
+        let rafURL = dir.appendingPathComponent("LOSTDEL.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X100VI").write(to: rafURL)
+        studio.selectRAF(url: rafURL, securityScoped: false)
+        #expect(await waitUntil { studio.selectedRAF?.url == rafURL && !studio.isInspectingSelectedRAF })
+
+        studio.connectRawConverter()
+        #expect(await waitUntil { studio.rawConvCameraInfo != nil && !studio.isUSBBusy })
+
+        let batch = [
+            Recipe(name: "Saved Look", filmSim: .classicChrome, dynamicRange: .dr100),
+            Recipe(name: "Skipped Look", filmSim: .classicNeg, dynamicRange: .dr100),
+        ]
+        studio.renderSelectedRAF(recipes: batch, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+
+        let settled = await waitUntil { !studio.isRenderingRaw && !studio.isUSBBusy && studio.rawConvNotice != nil }
+        #expect(settled)
+        #expect(studio.renderedOutputs.count == 1)
+        #expect(studio.renderedOutputs.first?.recipeName == "Saved Look")
+        #expect(studio.renderedOutputs.first?.cleanupUnconfirmed == true)
+        if let savedURL = studio.renderedOutputs.first?.fileURL {
+            #expect(FileManager.default.fileExists(atPath: savedURL.path))
+        }
+        // Non-alarming notice, no red error, and retired session cleared cleanly for one-tap Reconnect.
+        #expect(studio.rawConvError == nil)
+        #expect(studio.rawConvNotice?.contains("Reconnect") == true)
+        #expect(!studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo == nil)
+        #expect(studio.selectedRAF?.url == rafURL)
+    }
+
+    @Test func identityChangedRetiresSessionAndResetsConnectionState() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "SN-BODY-A")
+        let studio = makeStudio(dir: dir, transport: transport)
+
+        studio.connectUSBRecipes()
+        #expect(await waitUntil { studio.isUSBConnected && studio.rawConvCameraInfo != nil && !studio.isUSBBusy })
+
+        // Swap reported serial before next workflow; SharedCameraSession detects identityChanged and retires.
+        transport.mutateSerial(to: "SN-BODY-B")
+        let recipe = Recipe(name: "Street Chrome", filmSim: .classicChrome, dynamicRange: .dr100)
+        studio.apply(SlotChange(operation: .write(recipe, 1)))
+
+        let retired = await waitUntil { studio.slotError != nil && !studio.isUSBBusy }
+        #expect(retired)
+        #expect(studio.slotError == SharedCameraSessionError.identityChanged.errorDescription)
+        #expect(!studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo == nil)
+        #expect(studio.cameraSlots.isEmpty)
+    }
+
+    @Test func sharedCameraSessionSerializesConcurrentWorkflows() async throws {
         let transport = FakeUSBPTPTransport(
             model: "X100VI",
             firmware: "1.32",
-            transactDelay: .milliseconds(20)
+            transactDelay: .milliseconds(10)
         )
-        let shared = SharedUSBPTPTransport(base: transport)
-        try await shared.open(timeout: .seconds(2))
+        let session = SharedCameraSession(
+            transport: transport,
+            searchTimeout: .seconds(5),
+            slotTiming: .immediate,
+            rawTiming: Self.fastRawTiming
+        )
 
-        try await withThrowingTaskGroup(of: PTPResult.self) { group in
-            for _ in 0..<4 {
-                group.addTask {
-                    try await shared.command(PTP.Op.getDeviceInfo)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                _ = try await session.withSlots { link in
+                    try await link.readSlots()
                 }
             }
-            for try await result in group {
-                #expect(result.isOK)
+            group.addTask {
+                _ = try await session.withRAW { _, info in
+                    info.model
+                }
             }
+            try await group.waitForAll()
         }
 
         #expect(transport.openCalls == 1)
         #expect(transport.maxConcurrentTransacts == 1)
-        await shared.closeSession()
+        await session.close()
         #expect(transport.closeCalls == 1)
+    }
+
+    @Test func preCancelledUSBRequestReturnsWithoutSubmittingWork() async {
+        var cancelled = false
+        let task = Task { @MainActor in
+            do {
+                try await KomaUSBRequest<Void>.run(timeout: .seconds(5), timeoutError: CameraError.noCamera) { _ in
+                    Issue.record("Cancelled USB request submitted work")
+                }
+            } catch is CancellationError {
+                cancelled = true
+            } catch {
+                Issue.record("Unexpected error: \(error)")
+            }
+        }
+        task.cancel()
+        #expect(await waitUntil(timeout: .seconds(1)) { cancelled })
+    }
+
+    @Test(arguments: [false, true])
+    func lateUSBOpenClosesAfterCancellationOrDeadline(timeout: Bool) async throws {
+        let pending = Mutex<KomaUSBRequest<Void>?>(nil)
+        let task = Task {
+            try await KomaUSBRequest<Void>.run(
+                timeout: timeout ? .milliseconds(20) : .seconds(5), timeoutError: CameraError.noCamera
+            ) { request in
+                pending.withLock { $0 = request }
+            }
+        }
+        try #require(await waitUntil { pending.withLock { $0 != nil } })
+        if timeout {
+            await #expect(throws: CameraError.self) { try await task.value }
+        } else {
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+        }
+        let request = try #require(pending.withLock { $0 })
+        var closed = false
+        request.finishOpen { closed = true }
+        #expect(closed)
+    }
+
+    @Test func successfulUSBOpenTransfersCloseOwnershipToCaller() async throws {
+        let closed = Mutex(false)
+        try await KomaUSBRequest<Void>.run(timeout: .seconds(1), timeoutError: CameraError.noCamera) { request in
+            request.finishOpen { closed.withLock { $0 = true } }
+        }
+        #expect(!closed.withLock { $0 })
+    }
+
+    @Test func usbDeviceMatcherAcceptsFujifilmVendorAndZeroVendorNameFallback() {
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: PTP.fujifilmVendorID, name: nil))
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: PTP.fujifilmVendorID, name: "USB Camera"))
+
+        #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0x05AC, name: "FUJIFILM X-E5"))
+        #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0x054C, name: "Sony A7"))
+        #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0x04A9, name: "Canon EOS"))
+
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "X-E5"))
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "FUJIFILM X100VI"))
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "X-T50"))
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "GFX100RF"))
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "GFX 50S II"))
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "  x-pro3  "))
+        #expect(KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "X100VI-1234"))
+        for name in ["Sony DSC-RX100M7", "RX100", "LUMIX-S5", "X-T", "FUJITSU", "My X-E5"] {
+            #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: name))
+        }
+
+        #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "Daniel's iPhone"))
+        #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "iPad Pro"))
+        #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "Canon EOS R5"))
+        #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: nil))
+        #expect(!KomaUSBDeviceMatcher.isFujifilmCamera(vendorID: 0, name: "   "))
+    }
+
+    private struct PendingDownload: Sendable {
+        let directory: URL
+        let finish: KomaUSBDownload.Completion
+    }
+
+    @Test(arguments: [false, true])
+    func abandonedUSBDownloadCannotOverwriteRetry(timeout: Bool) async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let destination = dir.appendingPathComponent("frame.RAF")
+        let queue = DispatchQueue(label: "USBDownloadTests")
+        let pending = Mutex<PendingDownload?>(nil)
+        let token = Progress(totalUnitCount: 1)
+        let first = Task {
+            try await KomaUSBDownload.run(
+                to: destination, queue: queue, timeout: timeout ? .milliseconds(150) : .seconds(5),
+                name: "frame.RAF"
+            ) { directory, completion in
+                pending.withLock { $0 = PendingDownload(directory: directory, finish: completion) }
+                return token
+            }
+        }
+        try #require(await waitUntil { pending.withLock { $0 != nil } })
+        if timeout {
+            await #expect(throws: ImportError.self) { try await first.value }
+        } else {
+            first.cancel()
+            await #expect(throws: CancellationError.self) { try await first.value }
+        }
+        #expect(await waitUntil { token.isCancelled })
+        let abandoned = try #require(pending.withLock { $0 })
+        let replacement = Data([1, 2, 3])
+        let count = try await KomaUSBDownload.run(
+            to: destination, queue: queue, timeout: .seconds(1), name: "frame.RAF"
+        ) { newDir, completion in
+            #expect(newDir != abandoned.directory)
+            do {
+                try replacement.write(to: newDir.appendingPathComponent("frame.RAF"))
+                completion(nil, nil)
+            } catch {
+                completion(nil, error)
+            }
+            return nil
+        }
+        #expect(count == replacement.count)
+        try Data([0]).write(to: abandoned.directory.appendingPathComponent("frame.RAF"))
+        abandoned.finish("frame.RAF", nil)
+        #expect(try Data(contentsOf: destination) == replacement)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["frame.RAF"])
+    }
+
+    @Test func usbAuthorizationPolicyDefersNotDeterminedAndRejectsDenied() {
+        #expect(KomaUSBAuthorizationPolicy.preBrowseDecision(contents: .authorized, control: .authorized) == .proceed)
+        #expect(KomaUSBAuthorizationPolicy.preBrowseDecision(contents: .authorized, control: nil) == .proceed)
+        #expect(KomaUSBAuthorizationPolicy.preBrowseDecision(contents: .notDetermined, control: .notDetermined) == .deferUntilDeviceFound)
+        #expect(KomaUSBAuthorizationPolicy.preBrowseDecision(contents: .authorized, control: .notDetermined) == .deferUntilDeviceFound)
+        #expect(KomaUSBAuthorizationPolicy.preBrowseDecision(contents: .timedOut, control: .notDetermined) == .deferUntilDeviceFound)
+        #expect(KomaUSBAuthorizationPolicy.preBrowseDecision(contents: .denied, control: .authorized) == .failDenied)
+        #expect(KomaUSBAuthorizationPolicy.preBrowseDecision(contents: .authorized, control: .denied) == .failDenied)
+        #expect(KomaUSBAuthorizationPolicy.preBrowseDecision(contents: .restricted, control: nil) == .failDenied)
+
+        #expect(KomaUSBAuthorizationPolicy.preSessionDecision(contents: .authorized, control: .authorized, requireControl: true) == .proceed)
+        #expect(KomaUSBAuthorizationPolicy.preSessionDecision(contents: .notDetermined, control: .notDetermined, requireControl: true) == .proceed)
+        #expect(KomaUSBAuthorizationPolicy.preSessionDecision(contents: .denied, control: .authorized, requireControl: true) == .failDenied)
+        #expect(KomaUSBAuthorizationPolicy.preSessionDecision(contents: .authorized, control: .denied, requireControl: true) == .failDenied)
+        #expect(KomaUSBAuthorizationPolicy.preSessionDecision(contents: .authorized, control: .denied, requireControl: false) == .proceed)
+    }
+
+    @Test(arguments: [false, true])
+    func unexpectedUSBDisconnectClearsStudioStateImmediatelyAndIgnoresStaleTransport(duringWrite: Bool) async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let firstTransport = FakeUSBPTPTransport(model: "X-E5", firmware: "1.12", serial: "XE5-UNPLUG")
+        let secondTransport = FakeUSBPTPTransport(model: "X-E5", firmware: "1.12", serial: "XE5-RECONNECT")
+        let transports = Mutex<[FakeUSBPTPTransport]>([firstTransport, secondTransport])
+
+        let suite = "KomaUSBDisconnectTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(false, forKey: "koma.recipes.icloudSyncEnabled")
+        let studio = CameraStudioService(
+            recipeDirectory: dir.appendingPathComponent("Recipes", isDirectory: true),
+            backupsDirectory: dir.appendingPathComponent("Backups", isDirectory: true),
+            rendersDirectory: dir.appendingPathComponent("Renders", isDirectory: true),
+            defaults: defaults,
+            cloudSyncFactory: { _ in NoopRecipeCloudSync() },
+            usbTransportFactory: {
+                transports.withLock { list in
+                    list.isEmpty ? secondTransport : list.removeFirst()
+                }
+            },
+            slotTiming: .immediate,
+            rawTiming: Self.fastRawTiming
+        )
+
+        studio.connectUSBRecipes()
+        let firstReady = await waitUntil { studio.isUSBConnected && studio.rawConvCameraInfo != nil && !studio.isUSBBusy }
+        #expect(firstReady)
+        #expect(studio.cameraSlots.count == 7)
+
+        // Hold the old write until the user has requested a new connection.
+        let pending = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        if duringWrite {
+            firstTransport.interceptNextTransaction {
+                await withCheckedContinuation { reply in pending.withLock { $0 = reply } }
+                throw CameraError.disconnected("old camera")
+            }
+            studio.apply(SlotChange(operation: .write(Recipe(name: "Old", filmSim: .provia), 1)))
+            try #require(await waitUntil { pending.withLock { $0 != nil } })
+        }
+
+        // Simulate physical USB unplug / power off reported by ImageCaptureCore.
+        firstTransport.simulateUnexpectedDisconnect("Camera disconnected from USB-C.")
+        let cleared = await waitUntil { !studio.isUSBConnected && studio.rawConvCameraInfo == nil && !studio.isUSBBusy }
+        #expect(cleared)
+        #expect(studio.cameraSlots.isEmpty)
+        #expect(studio.usbCameraModel == nil)
+
+        // Reconnect with a fresh transport; a late disconnect from the first transport must not affect it.
+        studio.connectUSBRecipes()
+        if duringWrite {
+            pending.withLock { $0 }?.resume()
+        }
+        let secondReady = await waitUntil { studio.isUSBConnected && studio.rawConvCameraInfo != nil && !studio.isUSBBusy }
+        #expect(secondReady)
+        #expect(studio.slotError == nil)
+        #expect(studio.lastSlotReports.isEmpty)
+        #expect(studio.lastSlotBackupURL == nil)
+        #expect(studio.slotNoticeEventID == nil)
+
+        firstTransport.simulateUnexpectedDisconnect("late stale event")
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo != nil)
+        #expect(studio.cameraSlots.count == 7)
+
+        await studio.disconnectUSBRecipes()
+    }
+
+    @Test func cancellingPendingUSBConnectUnblocksCloseSessionWithoutDeadlock() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let slowTransport = FakeUSBPTPTransport(
+            model: "X-E5",
+            firmware: "1.12",
+            serial: "XE5-CANCEL",
+            openDelay: .seconds(10)
+        )
+        let studio = makeStudio(dir: dir, transport: slowTransport)
+
+        studio.connectUSBRecipes()
+        let started = await waitUntil { studio.isConnectingUSB && slowTransport.openCalls == 1 }
+        #expect(started)
+
+        // Cancelling mid-open must unwind promptly instead of blocking for the 10-second openDelay.
+        let startedCancel = ContinuousClock.now
+        studio.cancelUSBRecipeConnect()
+        var closeCompleted = false
+        let close = Task {
+            await studio.closeAllSessions()
+            closeCompleted = true
+        }
+        defer { close.cancel() }
+        let settled = await waitUntil(timeout: .seconds(2)) {
+            closeCompleted && !studio.isConnectingUSB && !studio.isUSBBusy && !studio.isUSBConnected
+        }
+        #expect(settled)
+        #expect(ContinuousClock.now - startedCancel < .seconds(2))
+    }
+
+    @Test func lateCancelAsWithRAWFinishesPreservesRenderAndDetachesSessionCleanly() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-LATE-CANCEL")
+        let studio = makeStudio(dir: dir, transport: transport)
+
+        let rafURL = dir.appendingPathComponent("LATECANCEL.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X100VI").write(to: rafURL)
+        studio.selectRAF(url: rafURL, securityScoped: false)
+        #expect(await waitUntil { studio.selectedRAF?.url == rafURL && !studio.isInspectingSelectedRAF })
+
+        studio.connectRawConverter()
+        #expect(await waitUntil { studio.rawConvCameraInfo != nil && !studio.isUSBBusy })
+
+        // Trigger cancel right inside DeleteObject (the final step of a 1-recipe render):
+        // DeleteObject still returns OK so withRAW returns normally while Task.isCancelled is true,
+        // causing SharedCameraSession to retire on exit.
+        let deleteHit = Mutex(false)
+        let releaseDelete = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        transport.setOnDeleteObject {
+            deleteHit.withLock { $0 = true }
+            await withCheckedContinuation { cont in
+                releaseDelete.withLock { $0 = cont }
+            }
+        }
+
+        let recipe = Recipe(name: "Late Save", filmSim: .classicChrome, dynamicRange: .dr100)
+        studio.renderSelectedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+        #expect(await waitUntil { deleteHit.withLock { $0 } })
+
+        studio.cancelRawRender()
+        releaseDelete.withLock { $0 }?.resume()
+
+        let settled = await waitUntil { !studio.isRenderingRaw && !studio.isUSBBusy }
+        #expect(settled)
+        #expect(studio.renderedOutputs.count == 1)
+        #expect(studio.renderedOutputs.first?.recipeName == "Late Save")
+        if let savedURL = studio.renderedOutputs.first?.fileURL {
+            #expect(FileManager.default.fileExists(atPath: savedURL.path))
+        }
+        #expect(studio.rawConvError == nil)
+        #expect(!studio.isUSBConnected)
+        #expect(studio.rawConvCameraInfo == nil)
+        #expect(await waitUntil { transport.closeCalls == 1 })
+    }
+
+    @Test func rawOnlyBodyWithoutSlotEditingKeepsRawLabConnectedAndRendersCleanly() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(
+            model: "X-T3",
+            firmware: "5.10",
+            serial: "XT3-RAWONLY",
+            supportsSlotEditing: false
+        )
+        let studio = makeStudio(dir: dir, transport: transport)
+
+        let rafURL = dir.appendingPathComponent("XT3.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X-T3").write(to: rafURL)
+        studio.selectRAF(url: rafURL, securityScoped: false)
+        #expect(await waitUntil { studio.selectedRAF?.url == rafURL && !studio.isInspectingSelectedRAF })
+
+        studio.connectRawConverter()
+        let ready = await waitUntil { studio.rawConvCameraInfo != nil && !studio.isUSBBusy }
+        #expect(ready)
+        #expect(studio.rawConvCameraInfo?.model == "X-T3")
+        #expect(studio.rawConvError == nil)
+        #expect(!studio.isUSBConnected)
+        #expect(transport.openCalls == 1)
+        #expect(transport.closeCalls == 0)
+
+        let recipe = Recipe(name: "Classic Chrome", filmSim: .classicChrome, dynamicRange: .dr100)
+        studio.renderSelectedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+        let rendered = await waitUntil { studio.renderedOutputs.count == 1 && !studio.isUSBBusy }
+        #expect(rendered)
+        #expect(studio.rawConvError == nil)
+        #expect(transport.openCalls == 1)
+
+        await studio.disconnectRawConverter()
+        #expect(transport.closeCalls == 1)
+    }
+
+    @Test func rapidSelectRAFClearsStaleSelectionAndBlocksRenderWhileInspecting() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-RAF-SWAP")
+        let studio = makeStudio(dir: dir, transport: transport)
+        studio.connectRawConverter()
+        #expect(await waitUntil { studio.rawConvCameraInfo != nil && !studio.isUSBBusy })
+
+        let rafA = dir.appendingPathComponent("SHOT_A.RAF")
+        let rafB = dir.appendingPathComponent("SHOT_B.RAF")
+        try FakeRawConvCamera.tinyRAF(model: "X100VI", size: 4096).write(to: rafA)
+        try FakeRawConvCamera.tinyRAF(model: "X100VI", size: 8192).write(to: rafB)
+
+        studio.selectRAF(url: rafA, securityScoped: false)
+        #expect(await waitUntil { studio.selectedRAF?.url == rafA && !studio.isInspectingSelectedRAF })
+
+        // Switch immediately to rafB: stale rafA must clear synchronously and block render until inspected.
+        studio.selectRAF(url: rafB, securityScoped: false)
+        #expect(studio.selectedRAF == nil)
+        #expect(studio.isInspectingSelectedRAF == true)
+
+        let recipe = Recipe(name: "Street Chrome", filmSim: .classicChrome, dynamicRange: .dr100)
+        studio.renderSelectedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+        #expect(!studio.isRenderingRaw)
+        #expect(studio.rawConvError == nil)
+        #expect(transport.sendObject2Calls == 0)
+
+        #expect(await waitUntil { studio.selectedRAF?.url == rafB && !studio.isInspectingSelectedRAF })
+        #expect(studio.selectedRAF?.fileSize == 8192)
+
+        studio.renderSelectedRAF(recipe: recipe, exposureEV: 0, fullResolution: false, saveToPhotos: false)
+        #expect(await waitUntil { studio.renderedOutputs.count == 1 && !studio.isUSBBusy })
+        #expect(studio.renderedOutputs.first?.sourceRAFURL == rafB)
+
+        await studio.disconnectRawConverter()
+    }
+
+    @Test func trailingReadSlotsFailurePreservesLoadReportAndFailedLiveLookDoesNotLeakSnapshot() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Failing inside trailing readSlots() after link.load succeeds must still publish lastSlotReports.
+        let slotTransport = FakeUSBPTPTransport(model: "X-E5", firmware: "1.12", serial: "XE5-RELOAD-FAIL")
+        let slotStudio = makeStudio(dir: dir.appendingPathComponent("slotfail"), transport: slotTransport)
+        slotStudio.connectUSBRecipes()
+        #expect(await waitUntil { slotStudio.isUSBConnected && !slotStudio.isUSBBusy })
+
+        let selectsBeforeApply = slotTransport.selectSlotCalls
+        // link.load selects slot 1 once for snapshot and once for writeChecked (+2);
+        // the 3rd selectSlot call is the start of trailing link.readSlots().
+        slotTransport.setOnSelectSlot { callNumber in
+            if callNumber == selectsBeforeApply + 3 {
+                throw CameraError.disconnected("dropped during slot reload")
+            }
+        }
+
+        let targetRecipe = Recipe(name: "Classic Cuban", filmSim: .classicNeg, dynamicRange: .dr100)
+        slotStudio.apply(SlotChange(operation: .write(targetRecipe, 1)))
+        let slotSettled = await waitUntil { !slotStudio.isWorkingOnSlots && slotStudio.slotError != nil }
+        #expect(slotSettled)
+        #expect(slotStudio.lastSlotReports.count == 1)
+        #expect(slotStudio.lastSlotReports.first?.isConfirmed == true)
+        #expect(slotStudio.lastSlotReportEventID != nil)
+        #expect(slotStudio.slotError?.contains("Reconnect") == true)
+        #expect(!slotStudio.isUSBConnected)
+
+        // 2. applyLiveLook failing after onSnapshot must NOT leak lastLiveSnapshot onto a disconnected session.
+        let liveTransport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "X100VI-LIVE-FAIL")
+        let liveStudio = makeStudio(dir: dir.appendingPathComponent("livefail"), transport: liveTransport)
+        liveStudio.connectUSBRecipes()
+        #expect(await waitUntil { liveStudio.isUSBConnected && !liveStudio.isUSBBusy })
+
+        liveTransport.setFailOnLivePropWrite(true)
+        liveStudio.applyLiveLook(Recipe(name: "Acros Street", filmSim: .acrosR, dynamicRange: .dr100))
+        let liveSettled = await waitUntil { !liveStudio.isWorkingOnSlots && liveStudio.slotError != nil }
+        #expect(liveSettled)
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(!liveStudio.isUSBConnected)
+        #expect(liveStudio.lastLiveSnapshot == nil)
+    }
+
+    @Test func demoModeSupportsSlotWriteAndLiveLookUndo() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = FakeUSBPTPTransport(model: "X100VI", firmware: "1.32", serial: "UNUSED")
+        let studio = makeStudio(dir: dir, transport: transport)
+
+        studio.connectDemoSlots()
+        let connected = await waitUntil { studio.isUSBConnected && studio.isUsingDemoUSB && !studio.isUSBBusy }
+        #expect(connected)
+        #expect(transport.openCalls == 0)
+        #expect(studio.cameraSlots.count == 7)
+
+        let recipe = Recipe(name: "Demo Look", filmSim: .classicChrome, dynamicRange: .dr100)
+        studio.apply(SlotChange(operation: .write(recipe, 1)))
+        #expect(await waitUntil { !studio.isWorkingOnSlots && studio.lastSlotReports.first?.isConfirmed == true })
+        #expect(studio.slotError == nil)
+
+        studio.applyLiveLook(recipe)
+        #expect(await waitUntil { !studio.isWorkingOnSlots && studio.lastLiveSnapshot != nil })
+        #expect(studio.slotError == nil)
+
+        studio.undoLiveLook()
+        #expect(await waitUntil { !studio.isWorkingOnSlots && studio.lastLiveSnapshot == nil })
+        #expect(studio.slotError == nil)
+
+        await studio.disconnectUSBRecipes()
+        #expect(!studio.isUSBConnected)
+        #expect(!studio.isUsingDemoUSB)
     }
 }

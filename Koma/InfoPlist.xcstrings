@@ -30,6 +30,24 @@
         }
       }
     },
+    "NSCameraUsageDescription" : {
+      "comment" : "Privacy - Camera Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Koma connects to your Fujifilm camera over USB-C to import photos, sync custom film simulation slots, and run in-camera RAW conversion."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Koma 通过 USB-C 连接你的富士相机，用于导入照片、同步自定义胶片模拟档位及进行机内 RAW 转换。"
+          }
+        }
+      }
+    },
     "NSLocalNetworkUsageDescription" : {
       "comment" : "Privacy - Local Network Usage Description",
       "localizations" : {

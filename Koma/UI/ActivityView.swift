@@ -11,6 +11,7 @@ import UIKit
 struct ActivityView: View {
     @ObservedObject var logStore: ActivityLogStore
     @State private var copied = false
+    @State private var copiedResetTask: Task<Void, Never>?
 
     private var exportPayload: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -32,8 +33,10 @@ struct ActivityView: View {
                 Button {
                     UIPasteboard.general.string = exportPayload
                     copied = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
+                    copiedResetTask?.cancel()
+                    copiedResetTask = Task {
+                        try? await Task.sleep(for: KomaTiming.copyFeedbackDuration)
+                        guard !Task.isCancelled else { return }
                         copied = false
                     }
                 } label: {
@@ -49,13 +52,25 @@ struct ActivityView: View {
                 .accessibilityLabel("Share Activity Log")
 
                 Button(role: .destructive) {
-                    logStore.clear()
+                    let store = logStore
+                    let snapshot = store.clearWithUndo()
+                    guard !snapshot.isEmpty else { return }
+                    KomaNoticeCenter.shared.showUndo(
+                        String(localized: "Activity log cleared")
+                    ) {
+                        store.restore(snapshot)
+                    }
                 } label: {
                     Image(systemName: "trash")
                 }
                 .disabled(logStore.lines.isEmpty)
                 .accessibilityLabel("Clear Activity Log")
             }
+        }
+        .onDisappear {
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+            copied = false
         }
     }
 
@@ -76,7 +91,7 @@ struct ActivityView: View {
             .padding(40)
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(logStore.lines.enumerated().reversed()), id: \.offset) { _, line in
                         Text(line)
                             .font(.system(.caption, design: .monospaced))

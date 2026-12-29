@@ -70,7 +70,13 @@ final class GeotagCameraService: NSObject, ObservableObject {
     var onLog: ((String) -> Void)?
 
     @Published private(set) var isPairing = false
-    @Published private(set) var connectionError: String?
+    @Published private(set) var connectionError: String? {
+        didSet { isConnectionErrorDismissed = false }
+    }
+    @Published private(set) var isConnectionErrorDismissed = false
+    var requiresManualRetry: Bool {
+        state == .disconnected && pairedCamera != nil && connectionError != nil
+    }
     @Published private(set) var geotagAvailable = false
     private(set) var registration: RegisteredCamera?
     var canWakeWifi: Bool { state == .ready && registration != nil }
@@ -190,6 +196,33 @@ final class GeotagCameraService: NSObject, ObservableObject {
         PairedCameraStore.clear()
         state = .noCamera
         log("Forgot paired camera.")
+    }
+
+    func retryConnection() {
+        guard !demo, pairedCamera != nil else { return }
+        guard state == .disconnected || state == .paused else { return }
+        connectionError = nil
+        failedAttempts = 0
+        if !isActive {
+            isActive = true
+            PairedCameraStore.backgroundActive = true
+            log("BLE active=on (retry)")
+        }
+        connectPairedIfNeeded()
+    }
+
+    func dismissConnectionError() {
+        // A terminal BLE failure still needs user action after its details
+        // are hidden. Keep the cause until retry, pairing or a state reset.
+        if requiresManualRetry {
+            isConnectionErrorDismissed = true
+        } else {
+            connectionError = nil
+        }
+    }
+
+    func showConnectionErrorDetails() {
+        isConnectionErrorDismissed = false
     }
 
     func setActive(_ active: Bool) {
@@ -325,6 +358,39 @@ final class GeotagCameraService: NSObject, ObservableObject {
         return "\(ns.domain)#\(ns.code)"
     }
 
+    static func userFacingError(_ error: Error) -> String {
+        if let bleError = error as? FujiBLEError {
+            return bleError.description
+        }
+        let ns = error as NSError
+        if ns.domain == CBErrorDomain, let code = CBError.Code(rawValue: ns.code) {
+            switch code {
+            case .connectionTimeout:
+                return String(localized: "Camera did not respond in time. Make sure it is turned on and nearby.")
+            case .peripheralDisconnected:
+                return String(localized: "Camera disconnected unexpectedly.")
+            case .peerRemovedPairingInformation:
+                return String(localized: "Camera forgot this iPhone. Forget the camera in Settings and pair again.")
+            case .encryptionTimedOut:
+                return String(localized: "Secure Bluetooth handshake timed out. Check your camera screen and try again.")
+            case .unknownDevice:
+                return String(localized: "Camera could not be found over Bluetooth. Make sure it is turned on and nearby.")
+            case .connectionFailed:
+                return String(localized: "Could not connect to the camera. Make sure it is turned on and nearby.")
+            case .notConnected:
+                return String(localized: "Camera is not connected.")
+            default:
+                return error.localizedDescription
+            }
+        }
+        if let localized = error as? LocalizedError,
+           let description = localized.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !description.isEmpty {
+            return description
+        }
+        return error.localizedDescription
+    }
+
     private func connect(to p: CBPeripheral, startDelay: Int = 0) {
         retry?.cancel()
         retry = nil
@@ -402,7 +468,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
             }
         case .stop:
             isAutoRecovering = false
-            connectionError = String(describing: reason)
+            connectionError = Self.userFacingError(reason)
             if pairing {
                 candidate = nil
                 isPairing = false
@@ -431,7 +497,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
 
     /// Minimum time a connection must stay registered before a subsequent drop
     /// resets the reconnect backoff sequence back to the first step.
-    static let stabilityWindow: TimeInterval = 15
+    nonisolated static let stabilityWindow: TimeInterval = 15
 
     static func nextFailureCount(
         currentAttempts: Int,

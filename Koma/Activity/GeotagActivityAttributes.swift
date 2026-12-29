@@ -68,6 +68,7 @@ nonisolated struct AcknowledgedStationaryWindow {
 /// High-level geotagging state rendered by the Lock Screen card and Dynamic Island.
 public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendable, CaseIterable {
     case ready
+    case gpsUnavailable
     case searching
     case connecting
     case disconnected
@@ -78,6 +79,7 @@ public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendabl
     public var label: String {
         switch self {
         case .ready: return String(localized: "Tagging")
+        case .gpsUnavailable: return String(localized: "No GPS")
         case .searching: return String(localized: "Searching")
         case .connecting: return String(localized: "Connecting")
         case .disconnected: return String(localized: "Away")
@@ -90,6 +92,7 @@ public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendabl
     public var compactBadge: String? {
         switch self {
         case .ready: return nil
+        case .gpsUnavailable: return "NO GPS"
         case .searching: return "SCAN"
         case .connecting: return "LINK"
         case .disconnected: return "AWAY"
@@ -102,6 +105,7 @@ public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendabl
     public var symbolName: String {
         switch self {
         case .ready: return "location.fill"
+        case .gpsUnavailable: return "location.slash"
         case .searching: return "dot.radiowaves.left.and.right"
         case .connecting: return "antenna.radiowaves.left.and.right"
         case .disconnected: return "location.slash"
@@ -113,6 +117,7 @@ public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendabl
     public var placeSymbolName: String {
         switch self {
         case .ready: return "mappin.and.ellipse"
+        case .gpsUnavailable: return "location.slash"
         case .searching: return "dot.radiowaves.left.and.right"
         case .connecting: return "antenna.radiowaves.left.and.right"
         case .disconnected: return "mappin.slash"
@@ -125,6 +130,7 @@ public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendabl
     public var fallbackHint: String {
         switch self {
         case .ready: return String(localized: "Locating…")
+        case .gpsUnavailable: return String(localized: "Enable Location Sync on camera")
         case .searching: return String(localized: "Looking for camera…")
         case .connecting: return String(localized: "Negotiating geotag link…")
         case .disconnected: return String(localized: "Camera out of range")
@@ -136,7 +142,7 @@ public nonisolated enum GeotagActivityStatus: String, Codable, Hashable, Sendabl
 
     public var supportsToggleAction: Bool {
         switch self {
-        case .bluetoothOff, .unauthorized:
+        case .gpsUnavailable, .bluetoothOff, .unauthorized:
             return false
         case .ready, .searching, .connecting, .disconnected, .paused:
             return true

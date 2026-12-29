@@ -765,6 +765,10 @@ final class CloudKitRecipeSyncService: RecipeCloudSyncing {
 
     // MARK: - Safety & Formatting
 
+    #if os(macOS)
+    static let supportsRecipeSync = canInitializeCloudKit(containerIdentifier: RecipeCloudRecordCodec.containerIdentifier)
+    #endif
+
     private static func canInitializeCloudKit(containerIdentifier: String) -> Bool {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             return false

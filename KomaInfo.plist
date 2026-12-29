@@ -17,6 +17,8 @@
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Koma connects to your Fujifilm camera over USB-C to import photos, sync custom film simulation slots, and run in-camera RAW conversion.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Koma connects to your camera's Wi-Fi network over the local network to browse and transfer photos and videos.</string>
 	<key>NSMotionUsageDescription</key>
