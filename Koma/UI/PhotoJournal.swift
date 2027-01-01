@@ -498,9 +498,14 @@ private struct JournalTimeline: View {
     var onSelectFrame: ((LocalFrame) -> Void)? = nil
     @State private var selected: ImportedPhoto?
 
+    private var sortedFrames: [LocalFrame] {
+        frames.sorted { ($0.capture?.iso ?? $0.primary.day, $0.id) < ($1.capture?.iso ?? $1.primary.day, $1.id) }
+    }
+
     var body: some View {
+        let ordered = sortedFrames
         Section("Timeline") {
-            ForEach(frames.sorted { ($0.capture?.iso ?? $0.primary.day, $0.id) < ($1.capture?.iso ?? $1.primary.day, $1.id) }) { frame in
+            ForEach(ordered) { frame in
                 Button {
                     if let onSelectFrame {
                         onSelectFrame(frame)
@@ -527,7 +532,12 @@ private struct JournalTimeline: View {
                 .hoverEffect(.highlight)
             }
         }
-        .sheet(item: $selected) { ImportedPhotoDetailSheet(photo: $0) }
+        .sheet(item: $selected) { photo in
+            ImportedPhotoDetailSheet(
+                photos: ordered.map(\.primary),
+                initialPhoto: photo
+            )
+        }
     }
 }
 

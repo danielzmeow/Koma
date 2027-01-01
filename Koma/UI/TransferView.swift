@@ -9,6 +9,7 @@
 //
 
 import FujiKit
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -21,10 +22,16 @@ struct TransferView: View {
     @ObservedObject var camera: GeotagCameraService
     var onOpenManualWifi: (() -> Void)? = nil
 
+    private struct PhotoInspectionSession: Identifiable {
+        let id: String
+        let photos: [ImportedPhoto]
+        let initialPhoto: ImportedPhoto
+    }
+
     @State private var showingPairingSheet = false
     @State private var showingOptionsSheet = false
     @State private var showingFolderPicker = false
-    @State private var inspectedPhoto: ImportedPhoto?
+    @State private var inspectionSession: PhotoInspectionSession?
     @State private var inspectedFrameID: String?
     @State private var isInspectorPresented = false
     @State private var selectedFilmFilter: String? = nil
@@ -226,8 +233,11 @@ struct TransferView: View {
         .sheet(isPresented: $showingOptionsSheet) {
             transferOptionsSheet
         }
-        .sheet(item: $inspectedPhoto) { photo in
-            ImportedPhotoDetailSheet(photo: photo)
+        .sheet(item: $inspectionSession) { session in
+            ImportedPhotoDetailSheet(
+                photos: session.photos,
+                initialPhoto: session.initialPhoto
+            )
         }
         .alert("Delete from Koma?", isPresented: $confirmingPhotoDeletion) {
             Button("Cancel", role: .cancel) { photosToDelete = [] }
@@ -915,7 +925,12 @@ struct TransferView: View {
                     isInspectorPresented = true
                 }
             } else {
-                inspectedPhoto = frame.primary
+                let orderedPhotos = groupedFilteredDays.flatMap(\.frames).map(\.primary)
+                inspectionSession = PhotoInspectionSession(
+                    id: frame.primary.id,
+                    photos: orderedPhotos,
+                    initialPhoto: frame.primary
+                )
             }
         } label: {
             GalleryFrameCard(
@@ -930,7 +945,14 @@ struct TransferView: View {
                             isInspectorPresented = true
                         }
                     } else {
-                        inspectedPhoto = raw
+                        let orderedPhotos = groupedFilteredDays.flatMap(\.frames).map { item in
+                            item.id == frame.id ? raw : item.primary
+                        }
+                        inspectionSession = PhotoInspectionSession(
+                            id: raw.id,
+                            photos: orderedPhotos,
+                            initialPhoto: raw
+                        )
                     }
                 }
             )
@@ -1462,153 +1484,246 @@ struct TransferView: View {
 struct ImportedPhotoDetailSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    let photo: ImportedPhoto
+
+    @State private var photos: [ImportedPhoto]
+    @State private var currentPhotoID: String?
+    @State private var imageSizes: [String: CGSize] = [:]
+    @State private var showingQuickLook = false
 
     @StateObject private var sheetNoticeCenter = KomaNoticeCenter()
-    @State private var fullImage: UIImage?
     @State private var isSaving = false
-    @State private var savedBanner = false
+    @State private var savedPhotoIDs: Set<String> = []
     @State private var saveError: String?
     @State private var confirmingDelete = false
 
+    init(photos: [ImportedPhoto], initialPhoto: ImportedPhoto) {
+        let resolved = photos.contains(where: { $0.id == initialPhoto.id })
+            ? photos
+            : [initialPhoto] + photos
+        _photos = State(initialValue: resolved)
+        _currentPhotoID = State(initialValue: initialPhoto.id)
+        if let cached = KomaThumbnailCache.shared.image(forKey: "detail:\(initialPhoto.id)")
+            ?? KomaThumbnailCache.shared.image(forKey: "grid:\(initialPhoto.id)") {
+            _imageSizes = State(initialValue: [initialPhoto.id: cached.size])
+        }
+    }
+
+    init(photo: ImportedPhoto) {
+        self.init(photos: [photo], initialPhoto: photo)
+    }
+
+    private var currentIndex: Int {
+        guard let currentPhotoID,
+              let idx = photos.firstIndex(where: { $0.id == currentPhotoID }) else {
+            return 0
+        }
+        return idx
+    }
+
+    private var currentPhoto: ImportedPhoto? {
+        guard !photos.isEmpty else { return nil }
+        return photos[min(currentIndex, photos.count - 1)]
+    }
+
+    private func stageHeight(for photo: ImportedPhoto, containerSize: CGSize) -> CGFloat {
+        let contentWidth = max(containerSize.width - 36, 200)
+        let maxHeight = max(280, min(containerSize.height * 0.64, contentWidth * 1.45))
+        let minHeight: CGFloat = 220
+
+        let size: CGSize? = imageSizes[photo.id]
+            ?? (KomaThumbnailCache.shared.image(forKey: "detail:\(photo.id)")
+                ?? KomaThumbnailCache.shared.image(forKey: "grid:\(photo.id)"))?.size
+
+        if let size, size.width > 0, size.height > 0 {
+            let natural = contentWidth * (size.height / size.width)
+            return min(max(natural, minHeight), maxHeight)
+        }
+        return min(max(contentWidth * 0.75, minHeight), maxHeight)
+    }
+
     var body: some View {
         NavigationStack {
-            ZStack {
-                KomaBackground()
+            GeometryReader { proxy in
+                ZStack {
+                    KomaBackground()
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let fullImage {
-                            Image(uiImage: fullImage)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: .infinity)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        } else {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.komaSurface)
-                                .frame(height: 220)
-                                .overlay { ProgressView() }
-                        }
+                    if let photo = currentPhoto {
+                        let currentStageHeight = stageHeight(for: photo, containerSize: proxy.size)
+                        let isSaved = savedPhotoIDs.contains(photo.id)
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                if let sim = photo.filmSimulationLabel {
-                                    let sw = FilmEmulsionStyle.swatch(forLabel: sim)
-                                    HStack(spacing: 6) {
-                                        Circle().fill(sw.color).frame(width: 7, height: 7)
-                                        Text(sim)
-                                            .font(.caption.weight(.bold))
-                                    }
-                                    .foregroundStyle(.primary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.komaSubtleFill, in: Capsule())
-                                }
-                                Text(photo.kind.rawValue.uppercased())
-                                    .font(.caption2.weight(.semibold).monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.komaSubtleFill, in: Capsule())
-                                Spacer()
-                                Text(ByteCountFormatter.string(fromByteCount: Int64(photo.fileSize), countStyle: .file))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Text(photo.fileName)
-                                .font(.headline.monospaced())
-
-                            if let point = photo.metadata.coordinate {
-                                Label(String(format: "%.5f°, %.5f°", point.latitude, point.longitude),
-                                      systemImage: "location.fill").foregroundStyle(Color.komaActive)
-                            } else if photo.kind != .movie {
-                                Label(photo.metadata.readable ? String(localized: "No GPS in EXIF") : String(localized: "GPS unavailable"),
-                                      systemImage: "location.slash").foregroundStyle(.secondary)
-                            }
-                            if let exif = photo.exif {
-                                KomaTelemetryWell(cells: [
-                                    .init(label: "SHUTTER", value: exif.exposureTime.map { $0 < 1 ? "1/\(Int((1 / $0).rounded()))s" : String(format: "%.1fs", $0) } ?? "—"),
-                                    .init(label: "APERTURE", value: exif.fNumber.map { String(format: "f/%.1f", $0) } ?? "—"),
-                                    .init(label: "ISO", value: exif.iso.map { "\($0)" } ?? "—"),
-                                ])
-                            }
-                        }
-                        .komaCard(cornerRadius: 20, padding: 14, bordered: false)
-
-                        if let exif = photo.exif, let fuji = exif.fuji {
-                            fujiMakerNoteCard(fuji)
-                        }
-
-                        HStack(spacing: 10) {
-                            if photo.kind != .raw {
-                                Button {
-                                    guard !isSaving else { return }
-                                    isSaving = true
-                                    Task {
-                                        defer { isSaving = false }
-                                        do {
-                                            try await model.transfer.saveToPhotosLibrary(url: photo.url, kind: photo.kind)
-                                            savedBanner = true
-                                            sheetNoticeCenter.showSuccess(String(localized: "Saved to Photos"))
-                                        } catch {
-                                            saveError = (error as? ImportError)?.description ?? error.localizedDescription
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(spacing: 0) {
+                                        ForEach(photos) { item in
+                                            DetailPhotoPage(
+                                                photo: item,
+                                                onImageLoaded: { size in
+                                                    if imageSizes[item.id] != size {
+                                                        imageSizes[item.id] = size
+                                                    }
+                                                },
+                                                onTap: {
+                                                    showingQuickLook = true
+                                                }
+                                            )
+                                            .containerRelativeFrame(.horizontal)
+                                            .frame(height: currentStageHeight)
+                                            .id(item.id)
                                         }
                                     }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if isSaving {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                                .tint(Color.komaPrimaryButtonFg)
-                                        } else {
-                                            Image(systemName: savedBanner ? "checkmark" : "square.and.arrow.down")
-                                        }
-                                        Text(savedBanner ? String(localized: "Saved") : String(localized: "Save"))
-                                    }
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .padding(.horizontal, 12)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 48)
-                                    .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .foregroundStyle(Color.komaPrimaryButtonFg)
+                                    .scrollTargetLayout()
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(isSaving)
-                                .accessibilityLabel(savedBanner ? String(localized: "Saved") : String(localized: "Save to Photos"))
-                            }
+                                .scrollTargetBehavior(.paging)
+                                .scrollPosition(id: $currentPhotoID)
+                                .scrollDisabled(photos.count <= 1)
+                                .frame(height: currentStageHeight)
+                                .background {
+                                    PhotoQuickLookAnchor(
+                                        photos: photos,
+                                        currentIndex: currentIndex,
+                                        isPresented: $showingQuickLook,
+                                        horizontalInset: 18,
+                                        expectedStageHeight: { photoID in
+                                            guard let target = photos.first(where: { $0.id == photoID }) else { return nil }
+                                            return stageHeight(for: target, containerSize: proxy.size)
+                                        },
+                                        onSyncPhotoID: { syncedID in
+                                            guard currentPhotoID != syncedID else { return }
+                                            var transaction = Transaction()
+                                            transaction.disablesAnimations = true
+                                            withTransaction(transaction) {
+                                                currentPhotoID = syncedID
+                                            }
+                                        }
+                                    )
+                                }
+                                .animation(.easeInOut(duration: 0.2), value: currentStageHeight)
 
-                            Button(role: .destructive) {
-                                confirmingDelete = true
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .padding(.horizontal, 12)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 48)
-                                    .background(Color.komaAlert.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .foregroundStyle(Color.komaAlert)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(String(localized: "Delete from Koma"))
+                                VStack(alignment: .leading, spacing: 16) {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack {
+                                            if let sim = photo.filmSimulationLabel {
+                                                let sw = FilmEmulsionStyle.swatch(forLabel: sim)
+                                                HStack(spacing: 6) {
+                                                    Circle().fill(sw.color).frame(width: 7, height: 7)
+                                                    Text(sim)
+                                                        .font(.caption.weight(.bold))
+                                                }
+                                                .foregroundStyle(.primary)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(Color.komaSubtleFill, in: Capsule())
+                                            }
+                                            Text(photo.kind.rawValue.uppercased())
+                                                .font(.caption2.weight(.semibold).monospaced())
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(Color.komaSubtleFill, in: Capsule())
+                                            Spacer()
+                                            Text(ByteCountFormatter.string(fromByteCount: Int64(photo.fileSize), countStyle: .file))
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
 
-                            ShareLink(item: photo.url) {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 48, height: 48)
-                                    .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        Text(photo.fileName)
+                                            .font(.headline.monospaced())
+
+                                        if let point = photo.metadata.coordinate {
+                                            Label(String(format: "%.5f°, %.5f°", point.latitude, point.longitude),
+                                                  systemImage: "location.fill").foregroundStyle(Color.komaActive)
+                                        } else if photo.kind != .movie {
+                                            Label(photo.metadata.readable ? String(localized: "No GPS in EXIF") : String(localized: "GPS unavailable"),
+                                                  systemImage: "location.slash").foregroundStyle(.secondary)
+                                        }
+                                        if let exif = photo.exif {
+                                            KomaTelemetryWell(cells: [
+                                                .init(label: "SHUTTER", value: exif.exposureTime.map { $0 < 1 ? "1/\(Int((1 / $0).rounded()))s" : String(format: "%.1fs", $0) } ?? "—"),
+                                                .init(label: "APERTURE", value: exif.fNumber.map { String(format: "f/%.1f", $0) } ?? "—"),
+                                                .init(label: "ISO", value: exif.iso.map { "\($0)" } ?? "—"),
+                                            ])
+                                        }
+                                    }
+                                    .komaCard(cornerRadius: 20, padding: 14, bordered: false)
+
+                                    if let exif = photo.exif, let fuji = exif.fuji {
+                                        fujiMakerNoteCard(fuji)
+                                    }
+
+                                    HStack(spacing: 10) {
+                                        if photo.kind != .raw {
+                                            Button {
+                                                guard !isSaving else { return }
+                                                let targetPhoto = photo
+                                                isSaving = true
+                                                Task {
+                                                    defer { isSaving = false }
+                                                    do {
+                                                        try await model.transfer.saveToPhotosLibrary(url: targetPhoto.url, kind: targetPhoto.kind)
+                                                        savedPhotoIDs.insert(targetPhoto.id)
+                                                        sheetNoticeCenter.showSuccess(String(localized: "Saved to Photos"))
+                                                    } catch {
+                                                        saveError = (error as? ImportError)?.description ?? error.localizedDescription
+                                                    }
+                                                }
+                                            } label: {
+                                                HStack(spacing: 6) {
+                                                    if isSaving {
+                                                        ProgressView()
+                                                            .controlSize(.small)
+                                                            .tint(Color.komaPrimaryButtonFg)
+                                                    } else {
+                                                        Image(systemName: isSaved ? "checkmark" : "square.and.arrow.down")
+                                                    }
+                                                    Text(isSaved ? String(localized: "Saved") : String(localized: "Save"))
+                                                }
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.85)
+                                                .padding(.horizontal, 12)
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: 48)
+                                                .background(Color.komaPrimaryButtonBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                                .foregroundStyle(Color.komaPrimaryButtonFg)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(isSaving)
+                                            .accessibilityLabel(isSaved ? String(localized: "Saved") : String(localized: "Save to Photos"))
+                                        }
+
+                                        Button(role: .destructive) {
+                                            confirmingDelete = true
+                                        } label: {
+                                            Label("Delete", systemImage: "trash")
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.85)
+                                                .padding(.horizontal, 12)
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: 48)
+                                                .background(Color.komaAlert.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                                .foregroundStyle(Color.komaAlert)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(String(localized: "Delete from Koma"))
+
+                                        ShareLink(item: photo.url) {
+                                            Image(systemName: "square.and.arrow.up")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .frame(width: 48, height: 48)
+                                                .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(String(localized: "Share"))
+                                    }
+                                }
+                                .padding(.horizontal, 18)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(String(localized: "Share"))
+                            .padding(.vertical, 18)
                         }
                     }
-                    .padding(18)
                 }
             }
             .navigationTitle("Frame Telemetry")
@@ -1629,9 +1744,17 @@ struct ImportedPhotoDetailSheet: View {
             .alert("Delete from Koma?", isPresented: $confirmingDelete) {
                 Button("Cancel", role: .cancel) {}
                 Button("Delete", role: .destructive) {
+                    guard let target = currentPhoto else { return }
+                    let deletingIndex = currentIndex
                     Task {
-                        await model.transfer.deleteImportedPhotos([photo])
-                        dismiss()
+                        await model.transfer.deleteImportedPhotos([target])
+                        photos.removeAll { $0.id == target.id }
+                        if photos.isEmpty {
+                            dismiss()
+                        } else {
+                            let nextIndex = min(deletingIndex, photos.count - 1)
+                            currentPhotoID = photos[nextIndex].id
+                        }
                     }
                 }
             } message: {
@@ -1641,17 +1764,13 @@ struct ImportedPhotoDetailSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
-            }
-            .task {
-                let url = photo.url
-                let kind = photo.kind
-                fullImage = await Task.detached(priority: .userInitiated) {
-                    guard let data = try? Data(contentsOf: url) else { return nil }
-                    if kind == .raw, let range = ExifReader.rafEmbeddedJPEG(data) {
-                        return UIImage(data: data.subdata(in: range))
+                if photos.count > 1 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Text("\(currentIndex + 1) / \(photos.count)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    return UIImage(data: data)
-                }.value
+                }
             }
         }
     }
@@ -1695,5 +1814,137 @@ struct ImportedPhotoDetailSheet: View {
             }
         }
         .komaCard(cornerRadius: 20, padding: 14, bordered: false)
+    }
+}
+
+private struct DetailPhotoPage: View {
+    let photo: ImportedPhoto
+    var onImageLoaded: (CGSize) -> Void
+    var onTap: () -> Void
+
+    @State private var image: UIImage?
+
+    init(
+        photo: ImportedPhoto,
+        onImageLoaded: @escaping (CGSize) -> Void,
+        onTap: @escaping () -> Void
+    ) {
+        self.photo = photo
+        self.onImageLoaded = onImageLoaded
+        self.onTap = onTap
+        let cached = KomaThumbnailCache.shared.image(forKey: "detail:\(photo.id)")
+            ?? KomaThumbnailCache.shared.image(forKey: "grid:\(photo.id)")
+        _image = State(initialValue: cached)
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            Group {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(alignment: .bottomTrailing) {
+                            if photo.kind == .movie {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(8)
+                                    .background(Color.black.opacity(0.6), in: Circle())
+                                    .padding(10)
+                            }
+                        }
+                } else if photo.kind == .movie {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.komaSurface)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 40, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                } else {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.komaSurface)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay { ProgressView() }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 18)
+        .accessibilityLabel(photo.fileName)
+        .task(id: photo.id) {
+            let detailKey = "detail:\(photo.id)"
+            if let cached = KomaThumbnailCache.shared.image(forKey: detailKey) {
+                image = cached
+                onImageLoaded(cached.size)
+                return
+            }
+            if let existing = image {
+                onImageLoaded(existing.size)
+            }
+
+            let url = photo.url
+            let fallbackURL = photo.thumbnailURL
+            let kind = photo.kind
+
+            let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                if kind == .movie {
+                    if let fallbackURL {
+                        return Self.downsampledImage(from: fallbackURL, maxPixelSize: 2048)
+                    }
+                    return nil
+                }
+                if let img = Self.downsampledImage(from: url, maxPixelSize: 2048) {
+                    return img
+                }
+                if kind == .raw,
+                   let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                   let range = ExifReader.rafEmbeddedJPEG(data) {
+                    let jpegData = data.subdata(in: range)
+                    if let img = Self.downsampledImage(from: jpegData, maxPixelSize: 2048) {
+                        return img
+                    }
+                }
+                if let fallbackURL {
+                    return Self.downsampledImage(from: fallbackURL, maxPixelSize: 2048)
+                }
+                return nil
+            }.value
+
+            guard !Task.isCancelled, let decoded else { return }
+            KomaThumbnailCache.shared.setImage(decoded, forKey: detailKey)
+            image = decoded
+            onImageLoaded(decoded.size)
+        }
+    }
+
+    nonisolated private static func downsampledImage(from url: URL, maxPixelSize: Int) -> UIImage? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else { return nil }
+        return thumbnail(from: source, maxPixelSize: maxPixelSize)
+    }
+
+    nonisolated private static func downsampledImage(from data: Data, maxPixelSize: Int) -> UIImage? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options) else { return nil }
+        return thumbnail(from: source, maxPixelSize: maxPixelSize)
+    }
+
+    nonisolated private static func thumbnail(from source: CGImageSource, maxPixelSize: Int) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
     }
 }
