@@ -54,38 +54,39 @@ enum MacUSBModeSwitchTarget: Identifiable {
 @Observable
 final class MacAppCommandsState {
     var selectedItem: MacSidebarItem = .transfer
-    var isInspectorPresented = true
-    var isRecipeInspectorPresented = true
 
-    var pendingConnectUSB = false
-    var pendingImportFolder = false
-    var pendingImportPhotos = false
-    var pendingNewRecipe = false
-    var pendingRawLabURL: URL? = nil
+    /// Inspector visibility is stored per workspace instead of as one flag
+    /// per view. Workspaces opt in through `MacSidebarItem.supportsInspector`.
+    var inspectorVisibility: [MacSidebarItem: Bool] = [.transfer: true, .recipes: true]
+
+    /// One shared presentation request used by toolbar actions and menu
+    /// commands alike. Workspace views bind their own sheets/file pickers to it.
+    var presentation: MacPresentationRequest?
+    var exportTargets: [LocalFrame] = []
+    var selectedRawOutputID: UUID?
+    var filmStatsFolder: URL?
+    var importPopoverAnchor: MacImportPopoverAnchor?
+
     var pendingModeSwitch: MacUSBModeSwitchTarget? = nil
 
-    @ObservationIgnored
-    let exportSelectedSignal = PassthroughSubject<Void, Never>()
-
-    var supportsInspector: Bool {
-        selectedItem == .transfer || selectedItem == .recipes
-    }
+    var supportsInspector: Bool { selectedItem.supportsInspector }
 
     var activeInspectorPresented: Bool {
-        get {
-            switch selectedItem {
-            case .transfer: return isInspectorPresented
-            case .recipes: return isRecipeInspectorPresented
-            default: return false
-            }
-        }
-        set {
-            switch selectedItem {
-            case .transfer: isInspectorPresented = newValue
-            case .recipes: isRecipeInspectorPresented = newValue
-            default: break
-            }
-        }
+        get { isInspectorPresented(for: selectedItem) }
+        set { setInspector(newValue, for: selectedItem) }
+    }
+
+    func isInspectorPresented(for workspace: MacSidebarItem) -> Bool {
+        inspectorVisibility[workspace] ?? false
+    }
+
+    func setInspector(_ presented: Bool, for workspace: MacSidebarItem) {
+        guard workspace.supportsInspector else { return }
+        inspectorVisibility[workspace] = presented
+    }
+
+    func toggleInspector() {
+        setInspector(!isInspectorPresented(for: selectedItem), for: selectedItem)
     }
 }
 
@@ -96,9 +97,13 @@ struct KomaMacApp: App {
     @StateObject private var studio = CameraStudioService()
     @State private var commands = MacAppCommandsState()
 
+    private var router: MacActionRouter {
+        MacActionRouter(transfer: transfer, studio: studio, commands: commands)
+    }
+
     var body: some Scene {
         Window("Koma", id: "main") {
-            MacRootView(transfer: transfer, studio: studio, commands: commands)
+            MacRootView(transfer: transfer, studio: studio, commands: commands, router: router)
                 .frame(minWidth: 960, minHeight: 620)
                 .containerBackground(Color.komaMacCanvas, for: .window)
                 .onAppear {
@@ -124,52 +129,56 @@ struct KomaMacApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Recipe…") {
-                    commands.selectedItem = .recipes
-                    commands.pendingNewRecipe = true
+                let newRecipe = router.descriptor(.newRecipe)
+                Button(newRecipe.title) {
+                    router.perform(.newRecipe)
                 }
-                .keyboardShortcut("n", modifiers: .command)
+                .komaKeyboardShortcut(newRecipe.shortcut)
 
                 Divider()
 
-                Button("Import from USB-C Camera…") {
-                    commands.selectedItem = .transfer
-                    commands.pendingConnectUSB = true
+                let importUSB = router.descriptor(.importUSBCamera)
+                Button(importUSB.title) {
+                    router.perform(.importUSBCamera)
                 }
-                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .komaKeyboardShortcut(importUSB.shortcut)
+                .disabled(!router.isEnabled(.importUSBCamera))
 
-                Button("Import Folder or SD Card…") {
-                    commands.selectedItem = .transfer
-                    commands.pendingImportFolder = true
+                let importFolder = router.descriptor(.importFolder)
+                Button(importFolder.title) {
+                    router.perform(.importFolder)
                 }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .komaKeyboardShortcut(importFolder.shortcut)
+                .disabled(!router.isEnabled(.importFolder))
 
-                Button("Import from Photos Library…") {
-                    commands.selectedItem = .transfer
-                    commands.pendingImportPhotos = true
+                let importPhotos = router.descriptor(.importPhotos)
+                Button(importPhotos.title) {
+                    router.perform(.importPhotos)
                 }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(transfer.isImporting)
+                .komaKeyboardShortcut(importPhotos.shortcut)
+                .disabled(!router.isEnabled(.importPhotos))
 
-                Button("Reload Library") {
-                    transfer.reloadLibrary()
-                    KomaNoticeCenter.shared.showInfo(String(localized: "Library reloaded"))
+                let reloadLibrary = router.descriptor(.reloadLibrary)
+                Button(reloadLibrary.title) {
+                    router.perform(.reloadLibrary)
                 }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(transfer.isLoadingLibrary)
+                .komaKeyboardShortcut(reloadLibrary.shortcut)
+                .disabled(!router.isEnabled(.reloadLibrary))
 
                 Divider()
 
-                Button("Export Selected…") {
-                    commands.exportSelectedSignal.send()
+                let exportSelected = router.descriptor(.exportSelected)
+                Button(exportSelected.title) {
+                    router.perform(.exportSelected)
                 }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(commands.selectedItem != .transfer || transfer.selectedLocalFrames.isEmpty)
+                .komaKeyboardShortcut(exportSelected.shortcut)
+                .disabled(!router.isEnabled(.exportSelected))
 
-                Button("Reveal Library in Finder") {
-                    MacLibraryActions.revealRoot()
+                let revealLibrary = router.descriptor(.revealLibrary)
+                Button(revealLibrary.title) {
+                    router.perform(.revealLibrary)
                 }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .komaKeyboardShortcut(revealLibrary.shortcut)
             }
 
             CommandGroup(after: .sidebar) {
@@ -195,11 +204,12 @@ struct KomaMacApp: App {
 
                 Divider()
 
-                Button(commands.activeInspectorPresented ? "Hide Inspector" : "Show Inspector") {
-                    commands.activeInspectorPresented.toggle()
+                let inspector = router.descriptor(.toggleInspector)
+                Button(commands.activeInspectorPresented ? String(localized: "Hide Inspector") : String(localized: "Show Inspector")) {
+                    router.perform(.toggleInspector)
                 }
-                .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(!commands.supportsInspector)
+                .komaKeyboardShortcut(inspector.shortcut)
+                .disabled(!router.isEnabled(.toggleInspector))
             }
         }
 

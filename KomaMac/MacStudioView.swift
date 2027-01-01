@@ -24,12 +24,11 @@ private struct EditingRecipeItem: Identifiable {
 struct MacRecipesView: View {
     @ObservedObject var studio: CameraStudioService
     @Bindable var commands: MacAppCommandsState
+    let router: MacActionRouter
     let onRequestStudioConnect: () -> Void
 
-    @State private var showingNewRecipe = false
     @State private var editingRecipe: EditingRecipeItem?
     @State private var selectedRecipe: Recipe?
-    @State private var showingImportPicker = false
     @State private var showingExporter = false
     @State private var exportDocument = RecipeDocument([])
     @State private var exportFilename = "recipes"
@@ -71,16 +70,6 @@ struct MacRecipesView: View {
         return visibleRecipes.first ?? studio.recipes.first
     }
 
-    private var recipesSubtitle: String {
-        if let activity = studio.activeUSBActivity {
-            return activity.shortLabel
-        }
-        if let badge = studio.sharedUSBBadgeLabel {
-            return badge
-        }
-        return String(localized: "\(studio.recipes.count) recipes")
-    }
-
     private func matchingCameraSlot(for recipe: Recipe) -> Int? {
         let target = recipe.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !target.isEmpty else { return nil }
@@ -95,7 +84,7 @@ struct MacRecipesView: View {
 
     var body: some View {
         MacTrailingInspectorLayout(
-            isPresented: commands.isRecipeInspectorPresented,
+            isPresented: commands.isInspectorPresented(for: .recipes),
             minWidth: 300,
             idealWidth: 332,
             maxWidth: 400
@@ -137,29 +126,17 @@ struct MacRecipesView: View {
         } inspector: {
             recipeInspectorPane
         }
-        .navigationTitle("Recipes")
-        .navigationSubtitle(recipesSubtitle)
         .searchable(
             text: $searchText,
             placement: .toolbar,
             prompt: "Search recipes or film simulation"
         )
-        .toolbar { toolbarContent }
         .onAppear {
             if selectedRecipe == nil {
                 selectedRecipe = studio.recipes.first
             }
-            if commands.pendingNewRecipe {
-                commands.pendingNewRecipe = false
-                showingNewRecipe = true
-            }
         }
-        .onChange(of: commands.pendingNewRecipe) { _, pending in
-            guard pending else { return }
-            commands.pendingNewRecipe = false
-            showingNewRecipe = true
-        }
-        .sheet(isPresented: $showingNewRecipe) {
+        .sheet(isPresented: commands.presentationBinding(.newRecipe)) {
             RecipeEditorSheet { recipe in
                 studio.addRecipe(recipe)
                 selectedRecipe = recipe
@@ -178,7 +155,7 @@ struct MacRecipesView: View {
             categoryEditorSheet
         }
         .fileImporter(
-            isPresented: $showingImportPicker,
+            isPresented: commands.presentationBinding(.importRecipeJSON),
             allowedContentTypes: [.json],
             allowsMultipleSelection: false
         ) { result in
@@ -224,46 +201,6 @@ struct MacRecipesView: View {
             if case .failure(let error) = result {
                 KomaNoticeCenter.shared.showError(error.localizedDescription)
             }
-        }
-    }
-
-    // MARK: - Toolbar
-
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            if studio.isUSBConnected && studio.lastLiveSnapshot != nil {
-                Button {
-                    studio.undoLiveLook()
-                } label: {
-                    Label("Undo C0", systemImage: "arrow.uturn.backward")
-                }
-                .help("Restore previous live C0 camera settings")
-                .disabled(studio.isUSBBusy)
-            }
-
-            Button {
-                showingImportPicker = true
-            } label: {
-                Label("Import JSON", systemImage: "square.and.arrow.down")
-            }
-            .help("Import recipes from a JSON file")
-
-            Button {
-                showingNewRecipe = true
-            } label: {
-                Label("New Recipe", systemImage: "plus")
-            }
-            .help("Create a new film recipe (⌘N)")
-        }
-
-        ToolbarItem(placement: .primaryAction) {
-            Button {
-                commands.isRecipeInspectorPresented.toggle()
-            } label: {
-                Label("Inspector", systemImage: "sidebar.trailing")
-            }
-            .help("Toggle Recipe Inspector (⌥⌘I)")
         }
     }
 
@@ -769,7 +706,7 @@ struct MacRecipesView: View {
                  : "Try clearing your search or emulsion filters.")
         } actions: {
             if studio.recipes.isEmpty {
-                Button("New Recipe") { showingNewRecipe = true }
+                Button("New Recipe") { router.perform(.newRecipe) }
                     .buttonStyle(.borderedProminent)
             } else {
                 Button("Clear Filters") {
@@ -908,7 +845,7 @@ struct MacRecipesView: View {
     private func recipeMenuItems(_ recipe: Recipe, note: RecipeNote) -> some View {
         Button {
             selectedRecipe = recipe
-            commands.isRecipeInspectorPresented = true
+            commands.setInspector(true, for: .recipes)
         } label: {
             Label("Inspect", systemImage: "sidebar.trailing")
         }
@@ -1059,6 +996,7 @@ struct MacRawLabView: View {
     @ObservedObject var studio: CameraStudioService
     @ObservedObject var transfer: PhotoTransferService
     @Bindable var commands: MacAppCommandsState
+    let router: MacActionRouter
     let onRequestStudioConnect: () -> Void
 
     private enum CanvasMode: String, CaseIterable, Identifiable {
@@ -1068,13 +1006,11 @@ struct MacRawLabView: View {
         var id: String { rawValue }
     }
 
-    @State private var showingRAFPicker = false
     @State private var selectedRecipes: [Recipe] = []
     @State private var evThirds: Int = 0
     @State private var fullResolution = false
     @State private var canvasMode: CanvasMode = .raf
     @State private var splitPosition: CGFloat = 0.5
-    @State private var selectedOutputID: UUID?
     @State private var isDropTargeted = false
 
     private var libraryRAFs: [ImportedPhoto] {
@@ -1104,7 +1040,7 @@ struct MacRawLabView: View {
     }
 
     private var activeOutput: RenderedRawOutput? {
-        if let id = selectedOutputID, let found = studio.renderedOutputs.first(where: { $0.id == id }) {
+        if let id = commands.selectedRawOutputID, let found = studio.renderedOutputs.first(where: { $0.id == id }) {
             return found
         }
         return studio.renderedOutputs.first
@@ -1148,21 +1084,14 @@ struct MacRawLabView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 18)
         .background(Color.komaMacCanvas)
-        .navigationTitle("RAW Lab")
-        .navigationSubtitle(rawLabSubtitle)
-        .toolbar { toolbarContent }
         .onAppear {
             if selectedRecipes.isEmpty, let first = studio.recipes.first {
                 selectedRecipes = [first]
             }
-            consumePendingRawLabURL()
-        }
-        .onChange(of: commands.pendingRawLabURL) { _, _ in
-            consumePendingRawLabURL()
         }
         .onChange(of: studio.renderedOutputs.first?.id) { _, newID in
             guard let newID else { return }
-            selectedOutputID = newID
+            commands.selectedRawOutputID = newID
             if canvasMode != .split || currentSourcePreview == nil {
                 canvasMode = .rendered
             }
@@ -1178,7 +1107,7 @@ struct MacRawLabView: View {
             }
         }
         .fileImporter(
-            isPresented: $showingRAFPicker,
+            isPresented: commands.presentationBinding(.loadRAF),
             allowedContentTypes: [.data, .item],
             allowsMultipleSelection: false
         ) { result in
@@ -1190,55 +1119,6 @@ struct MacRawLabView: View {
                 }
             case .failure(let error):
                 KomaNoticeCenter.shared.showError(error.localizedDescription)
-            }
-        }
-    }
-
-    // MARK: - Consistent Toolbar
-
-    private var rawLabSubtitle: String {
-        if let activity = studio.activeUSBActivity {
-            return activity.shortLabel
-        }
-        if let info = studio.rawConvCameraInfo {
-            let model = PhotoFormatting.displayCameraName(info.model) ?? info.model
-            return String(localized: "Shared USB · \(model)")
-        }
-        if studio.isConnectingRawConv {
-            return String(localized: "Connecting USB RAW CONV.…")
-        }
-        return String(localized: "Offline .RAF Preview · USB-C X-Processor")
-    }
-
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                showingRAFPicker = true
-            } label: {
-                Label("Load .RAF…", systemImage: "doc.badge.plus")
-            }
-            .help("Choose a .RAF file from Finder")
-            .disabled(studio.isRenderingRaw)
-
-            if let output = activeOutput {
-                Button {
-                    saveRenderedToLibrary(output)
-                } label: {
-                    Label("Save to Library", systemImage: "square.and.arrow.down.on.square")
-                }
-                .help("Save rendered image into Koma Library")
-
-                Button {
-                    MacLibraryActions.reveal([output.fileURL])
-                } label: {
-                    Label("Reveal in Finder", systemImage: "folder")
-                }
-                .help("Reveal rendered image in Finder")
-
-                ShareLink(item: output.fileURL) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
             }
         }
     }
@@ -1348,7 +1228,7 @@ struct MacRawLabView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
             .animation(KomaMacMotion.tabSwitch, value: canvasMode)
-            .animation(KomaMacMotion.tabSwitch, value: selectedOutputID)
+            .animation(KomaMacMotion.tabSwitch, value: commands.selectedRawOutputID)
             .animation(KomaMacMotion.micro, value: studio.selectedRAFPreview != nil)
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1706,7 +1586,7 @@ struct MacRawLabView: View {
                 ForEach(studio.renderedOutputs) { output in
                     let isSelected = activeOutput?.id == output.id
                     Button {
-                        selectedOutputID = output.id
+                        commands.selectedRawOutputID = output.id
                         canvasMode = .rendered
                     } label: {
                         HStack(spacing: 9) {
@@ -1806,50 +1686,6 @@ struct MacRawLabView: View {
             )
         }
     }
-
-    private func consumePendingRawLabURL() {
-        guard let url = commands.pendingRawLabURL else { return }
-        commands.pendingRawLabURL = nil
-        studio.selectRAF(url: url, securityScoped: false)
-        canvasMode = .raf
-    }
-
-    private func saveRenderedToLibrary(_ output: RenderedRawOutput) {
-        let source = output.fileURL
-        let root = PhotoTransferService.libraryRoot
-        let dayFormatter = DateFormatter()
-        dayFormatter.calendar = Calendar(identifier: .gregorian)
-        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dayFormatter.dateFormat = "yyyy-MM-dd"
-        let dayName = dayFormatter.string(from: Date())
-        let dayFolder = root.appendingPathComponent(dayName, isDirectory: true)
-
-        Task.detached(priority: .userInitiated) {
-            do {
-                let fm = FileManager.default
-                try fm.createDirectory(at: dayFolder, withIntermediateDirectories: true)
-                let stem = source.deletingPathExtension().lastPathComponent
-                let ext = source.pathExtension
-                var dest = dayFolder.appendingPathComponent(source.lastPathComponent)
-                var suffix = 2
-                while fm.fileExists(atPath: dest.path) {
-                    let name = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
-                    dest = dayFolder.appendingPathComponent(name)
-                    suffix += 1
-                }
-                try fm.copyItem(at: source, to: dest)
-                let fileName = dest.lastPathComponent
-                await MainActor.run {
-                    transfer.reloadLibrary()
-                    KomaNoticeCenter.shared.showSuccess(String(localized: "Saved \(fileName) to Library"))
-                }
-            } catch {
-                await MainActor.run {
-                    KomaNoticeCenter.shared.showError(error.localizedDescription)
-                }
-            }
-        }
-    }
 }
 
 // MARK: - 3. Film Stats Workspace (Auto-Scans Koma Library)
@@ -1857,23 +1693,9 @@ struct MacRawLabView: View {
 struct MacFilmStatsView: View {
     @ObservedObject var studio: CameraStudioService
     @ObservedObject var transfer: PhotoTransferService
+    let router: MacActionRouter
 
-    @State private var showingFolderPicker = false
-    @State private var customFolderName: String? = nil
-    @State private var customFolderURL: URL? = nil
-
-    private var filmStatsSubtitle: String {
-        if studio.isScanningLooks {
-            return String(localized: "Scanning Fujifilm metadata…")
-        }
-        if let customFolderName {
-            return customFolderName
-        }
-        if let counts = studio.lookCounts, counts.frames > 0 {
-            return String(localized: "Koma Library · \(counts.frames) frames")
-        }
-        return String(localized: "Koma Library")
-    }
+    private var commands: MacAppCommandsState { router.commands }
 
     var body: some View {
         ScrollView {
@@ -1912,14 +1734,13 @@ struct MacFilmStatsView: View {
 
                         HStack(spacing: 10) {
                             Button("Scan Folder…") {
-                                showingFolderPicker = true
+                                router.perform(.scanFolder)
                             }
                             .buttonStyle(KomaMacInkButtonStyle())
 
                             if !transfer.frames.isEmpty {
                                 Button("Scan Library") {
-                                    customFolderName = nil
-                                    customFolderURL = nil
+                                    commands.filmStatsFolder = nil
                                     studio.analyzeKomaLibrary()
                                 }
                                 .buttonStyle(KomaMacSubtleButtonStyle())
@@ -1940,62 +1761,27 @@ struct MacFilmStatsView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.komaMacCanvas)
-        .navigationTitle("Film Stats")
-        .navigationSubtitle(filmStatsSubtitle)
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if customFolderName != nil {
-                    Button {
-                        customFolderName = nil
-                        customFolderURL = nil
-                        studio.analyzeKomaLibrary()
-                    } label: {
-                        Label("Back to Library", systemImage: "photo.stack")
-                    }
-                    .disabled(studio.isScanningLooks)
-                }
-
-                Button {
-                    showingFolderPicker = true
-                } label: {
-                    Label("Scan Folder…", systemImage: "folder")
-                }
-                .disabled(studio.isScanningLooks)
-
-                Button {
-                    if let folder = customFolderURL {
-                        studio.analyzeFolder(folder, securityScoped: true)
-                    } else {
-                        studio.analyzeKomaLibrary()
-                    }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(studio.isScanningLooks)
-            }
-        }
         .onAppear {
-            if customFolderName == nil, !studio.isScanningLooks, !transfer.frames.isEmpty {
+            if commands.filmStatsFolder == nil, !studio.isScanningLooks, !transfer.frames.isEmpty {
                 if studio.lookCounts == nil || studio.lookCounts?.frames != transfer.frames.count {
                     studio.analyzeKomaLibrary()
                 }
             }
         }
         .onChange(of: transfer.frames.count) { _, newCount in
-            if customFolderName == nil, newCount > 0, !studio.isScanningLooks {
+            if commands.filmStatsFolder == nil, newCount > 0, !studio.isScanningLooks {
                 studio.analyzeKomaLibrary()
             }
         }
         .fileImporter(
-            isPresented: $showingFolderPicker,
+            isPresented: commands.presentationBinding(.scanFolder),
             allowedContentTypes: [.folder],
             allowsMultipleSelection: false
         ) { result in
             switch result {
             case .success(let urls):
                 if let url = urls.first {
-                    customFolderName = url.lastPathComponent
-                    customFolderURL = url
+                    commands.filmStatsFolder = url
                     studio.analyzeFolder(url, securityScoped: true)
                 }
             case .failure(let error):
