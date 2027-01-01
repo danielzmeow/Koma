@@ -53,6 +53,10 @@ Xcode resolves [FujiKit](https://github.com/maam00/fujikit) through Swift Packag
 - **Transfer & EXIF**: `ReadOnlyPTP` (Wi-Fi PTP/IP browsing and download), `ImportLibrary` (deduplication), and `ExifReader` / `ShotLook` (Fujifilm MakerNote EXIF, embedded RAF JPEG, and Film Simulation decoding). USB-C card reader access uses Koma’s `KomaUSBPhotoSource`.
 - **Studio & RAW processing**: `SharedCameraSession` (backed by `KomaImageCaptureTransport`), `CameraLink` & `LiveControl` (C1–C7 / live C0 recipe management with read-back verification, plus `MockCameraLink`), `FujiRawConverter` (in-camera X-Processor `.RAF` conversion), `LookCounts` (film simulation analytics), and `FujiSettingsFile` (`.dat` backup inspection).
 
+## UI and copy
+
+- Never write out details that users already know. Keep UI copy minimal—prefer short status labels, figures, and controls over explanatory subtitles, footnotes, or tutorial hints.
+
 ## Validation
 
 ### Automated tests
