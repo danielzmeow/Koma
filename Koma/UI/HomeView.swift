@@ -20,9 +20,13 @@ struct HomeView: View {
 
     @State private var showingPairing = false
     @State private var showingMapDetail = false
+    @State private var showingShutter = false
 
     private var paired: PairedCamera? { model.camera.pairedCamera }
     private var state: CameraConnectionState { model.camera.state }
+    private var canOpenShutter: Bool {
+        state == .ready && (model.camera.shutterAvailable || model.isDemoMode)
+    }
     private var isGPSUnavailable: Bool { state == .ready && !model.camera.geotagAvailable && !model.isDemoMode }
     private var effectiveStatusTint: Color {
         isGPSUnavailable ? .komaWaiting : status.tint
@@ -49,6 +53,14 @@ struct HomeView: View {
                     isLive: state == .ready
                 )
             }
+        }
+        .sheet(isPresented: $showingShutter) {
+            BluetoothShutterSheet(shutter: model.shutter)
+                .presentationDetents([.height(500)])
+                .presentationDragIndicator(.visible)
+                .interactiveDismissDisabled(
+                    model.shutter.isBulbLocked || model.shutter.isHoldingShutter || model.shutter.isFocusing
+                )
         }
     }
 
@@ -110,7 +122,8 @@ struct HomeView: View {
                 }
             }
             if paired != nil {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    shutterToolbarButton
                     homeResumeControl
                 }
             }
@@ -273,6 +286,27 @@ struct HomeView: View {
                     .hoverEffect(.highlight)
                 }
 
+                Button {
+                    showingShutter = true
+                } label: {
+                    HStack(spacing: 8) {
+                        ShutterToolbarIcon(isEnabled: canOpenShutter, size: 17)
+                        Text("Remote Shutter")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.komaSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.komaHairline, lineWidth: 1)
+                    )
+                    .foregroundStyle(canOpenShutter ? .primary : .secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canOpenShutter)
+                .opacity(canOpenShutter ? 1 : 0.5)
+                .hoverEffect(.highlight)
+
                 if state == .unauthorized {
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
@@ -359,6 +393,16 @@ struct HomeView: View {
 
     private var backgroundActiveIcon: String {
         model.isBackgroundActive ? "pause.fill" : "play.fill"
+    }
+
+    private var shutterToolbarButton: some View {
+        Button {
+            showingShutter = true
+        } label: {
+            ShutterToolbarIcon(isEnabled: canOpenShutter)
+        }
+        .disabled(!canOpenShutter)
+        .accessibilityLabel(String(localized: "Remote Shutter"))
     }
 
     private var homeResumeControl: some View {

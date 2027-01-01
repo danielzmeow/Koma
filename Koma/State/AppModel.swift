@@ -55,12 +55,14 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     let camera = GeotagCameraService()
+    let shutter = BluetoothShutterService()
     let location = LocationService()
     let transfer = PhotoTransferService()
     let studio = CameraStudioService()
     let activityLog = ActivityLogStore()
     private let liveActivity = LiveActivityController()
     private var stationaryWindow = AcknowledgedStationaryWindow()
+    private var teardownGeneration = 0
 
     @Published private(set) var isDemoMode: Bool = UserDefaults.standard.bool(forKey: AppModel.demoModeKey)
 
@@ -75,6 +77,9 @@ final class AppModel: ObservableObject {
         }
 
         camera.objectWillChange
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        shutter.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
         location.objectWillChange
@@ -96,9 +101,13 @@ final class AppModel: ObservableObject {
         booted = true
 
         camera.onPaired = { [weak self] in self?.startLiveActivityIfPaired() }
+        camera.onShutterDriverChanged = { [weak self] driver in
+            self?.shutter.attach(transport: driver)
+        }
         camera.locationProvider = { [weak self] in self?.location.cameraLocation }
         camera.onLocationRequested = { [weak self] in self?.location.requestFixForCamera() ?? false }
         camera.onLog = { [weak self] line in self?.appendLog(line) }
+        shutter.onLog = { [weak self] line in self?.appendLog(line) }
         location.onLog = { [weak self] line in self?.appendLog(line) }
         location.hasRunningLiveActivity = { [weak self] in self?.liveActivity.isRunning ?? false }
         location.hasAcknowledgedStationaryFix = { [weak self] date in
@@ -154,6 +163,7 @@ final class AppModel: ObservableObject {
     }
 
     func terminate() {
+        shutter.safeReleaseOnInterrupt(reason: "app terminated")
         location.stop()
         transfer.disconnectWifi()
         studio.shutdownForTermination()
@@ -164,6 +174,10 @@ final class AppModel: ObservableObject {
     func handleAppDidBecomeActive() {
         studio.handleAppDidBecomeActive()
         reconcileLiveActivity(force: true, allowStart: true)
+    }
+
+    func handleAppWillResignActive() {
+        shutter.handleAppResignActive()
     }
 
     var isBackgroundActive: Bool { camera.isActive }
@@ -179,15 +193,30 @@ final class AppModel: ObservableObject {
     }
 
     func setBackgroundActive(_ active: Bool) {
+        teardownGeneration += 1
+        let generation = teardownGeneration
         if !active {
             location.stop()
             if transfer.wifiPhase == .wakingBLE { transfer.disconnectWifi() }
+            if shutter.needsWireRelease && !isDemoMode {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.shutter.releaseAndReset()
+                    guard self.teardownGeneration == generation else { return }
+                    self.finishSetBackgroundActive(false)
+                }
+                return
+            }
+            shutter.safeReleaseOnInterrupt(reason: "camera paused")
         }
         finishSetBackgroundActive(active)
     }
 
     private func finishSetBackgroundActive(_ active: Bool) {
         camera.setActive(active)
+        if isDemoMode {
+            shutter.setDemoConnected(active)
+        }
         liveActivity.resetDismissalState()
         if active {
             startLiveActivityIfPaired()
@@ -214,8 +243,16 @@ final class AppModel: ObservableObject {
     func toggleBackgroundActiveFromIntent() async {
         let next = !camera.isActive
         if !next {
+            teardownGeneration += 1
+            let generation = teardownGeneration
             location.stop()
             if transfer.wifiPhase == .wakingBLE { transfer.disconnectWifi() }
+            if shutter.needsWireRelease && !isDemoMode {
+                await shutter.releaseAndReset()
+                guard teardownGeneration == generation else { return }
+            } else {
+                shutter.safeReleaseOnInterrupt(reason: "camera paused")
+            }
             finishSetBackgroundActive(false)
             await liveActivity.waitForPendingEnds()
         } else {
@@ -247,12 +284,41 @@ final class AppModel: ObservableObject {
     func endPairing() { camera.stopPairingScan() }
 
     func pair(with discovered: DiscoveredCamera) {
+        teardownGeneration += 1
+        let generation = teardownGeneration
+        if shutter.needsWireRelease && !isDemoMode {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.shutter.releaseAndReset()
+                guard self.teardownGeneration == generation else { return }
+                self.transfer.disconnectWifi()
+                self.camera.pair(with: discovered)
+            }
+            return
+        }
+        shutter.safeReleaseOnInterrupt(reason: "pairing new camera")
         transfer.disconnectWifi()
         camera.pair(with: discovered)
     }
 
     func forgetCamera() {
         guard !isDemoMode else { return }
+        teardownGeneration += 1
+        let generation = teardownGeneration
+        if shutter.needsWireRelease {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.shutter.releaseAndReset()
+                guard self.teardownGeneration == generation else { return }
+                self.finishForgetCamera()
+            }
+            return
+        }
+        shutter.safeReleaseOnInterrupt(reason: "camera forgotten")
+        finishForgetCamera()
+    }
+
+    private func finishForgetCamera() {
         transfer.disconnectWifi()
         transfer.clearLastWifiCredentials()
         camera.forget()
@@ -268,7 +334,22 @@ final class AppModel: ObservableObject {
             let credentials = ssid.isEmpty ? nil : CameraWifiCredentials(ssid: ssid, password: manualPassword)
             transfer.connectWifi(.manual(credentials, clientName: name))
         } else if let registration = camera.registration {
-            transfer.connectWifi(.bluetooth(registration))
+            if shutter.needsWireRelease {
+                let generation = teardownGeneration
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.shutter.releaseAndReset()
+                    guard self.teardownGeneration == generation else { return }
+                    if let currentRegistration = self.camera.registration {
+                        self.transfer.connectWifi(.bluetooth(currentRegistration))
+                    } else {
+                        self.transfer.lastError = String(localized: "Bluetooth disconnected")
+                    }
+                }
+            } else {
+                shutter.cancelPendingTimers()
+                transfer.connectWifi(.bluetooth(registration))
+            }
         } else {
             transfer.lastError = String(localized: "Bluetooth disconnected")
         }
@@ -276,7 +357,18 @@ final class AppModel: ObservableObject {
 
     func startBLESettingsBackup() {
         let name = camera.reportedModel ?? camera.pairedCamera?.name ?? "FUJIFILM"
-        studio.backupSettingsOverBLE(using: camera.registration, cameraName: name)
+        if shutter.needsWireRelease {
+            let generation = teardownGeneration
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.shutter.releaseAndReset()
+                guard self.teardownGeneration == generation else { return }
+                self.studio.backupSettingsOverBLE(using: self.camera.registration, cameraName: name)
+            }
+        } else {
+            shutter.cancelPendingTimers()
+            studio.backupSettingsOverBLE(using: camera.registration, cameraName: name)
+        }
     }
 
     // MARK: Live Activity
@@ -411,6 +503,7 @@ final class AppModel: ObservableObject {
                 syncCount: 42,
                 isActive: true
             )
+            shutter.setDemoConnected(true)
             location.applyDemoLocation(
                 loc,
                 placeName: String(localized: "Hengshan Rd 880, Xuhui"),
@@ -427,6 +520,7 @@ final class AppModel: ObservableObject {
             liveActivity.resetDismissalState()
             reconcileLiveActivity(force: true)
         } else {
+            shutter.setDemoConnected(false)
             location.stop()
             location.applyDemoLocation(nil, placeName: nil)
             let saved = PairedCameraStore.load()

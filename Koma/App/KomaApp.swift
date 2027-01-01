@@ -16,8 +16,13 @@ struct KomaApp: App {
                 .environmentObject(AppModel.shared)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active {
+            switch phase {
+            case .active:
                 AppModel.shared.handleAppDidBecomeActive()
+            case .inactive, .background:
+                AppModel.shared.handleAppWillResignActive()
+            @unknown default:
+                break
             }
         }
     }

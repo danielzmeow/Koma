@@ -103,6 +103,17 @@ extension Color {
         dark: komaAlertDark
     )
 
+    /// Fujifilm crimson soft-release shutter cap accent (matching 3D X-E5 `#CA2931`).
+    static let komaShutterRed = komaAdaptive(
+        light: komaRGB(0.80, 0.16, 0.19),
+        dark: komaRGB(0.90, 0.22, 0.25)
+    )
+
+    static let komaShutterRedDeep = komaAdaptive(
+        light: komaRGB(0.64, 0.10, 0.14),
+        dark: komaRGB(0.73, 0.13, 0.17)
+    )
+
     /// Inverted semantic accents for high-contrast rendering on `komaPrimaryButtonBg` surfaces.
     static let komaActiveOnPrimary = komaAdaptive(
         light: komaActiveDark,

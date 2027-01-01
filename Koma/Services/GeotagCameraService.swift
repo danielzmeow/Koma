@@ -78,9 +78,12 @@ final class GeotagCameraService: NSObject, ObservableObject {
         state == .disconnected && pairedCamera != nil && connectionError != nil
     }
     @Published private(set) var geotagAvailable = false
+    @Published private(set) var shutterAvailable = false
     private(set) var registration: RegisteredCamera?
+    private(set) var shutterDriver: FujiShutterDriver?
     var canWakeWifi: Bool { state == .ready && registration != nil }
     var onPaired: (() -> Void)?
+    var onShutterDriverChanged: ((FujiShutterDriver?) -> Void)?
 
     private static let restoreIdentifier = "net.danielz.Koma.central"
     private static let batteryLevel = FujiBLE.normalize("2A19")
@@ -228,7 +231,11 @@ final class GeotagCameraService: NSObject, ObservableObject {
     func setActive(_ active: Bool) {
         guard isActive != active else { return }
         isActive = active
-        guard !demo else { state = active ? .ready : .paused; return }
+        guard !demo else {
+            state = active ? .ready : .paused
+            shutterAvailable = active
+            return
+        }
         PairedCameraStore.backgroundActive = active
         log("BLE active=\(active ? "on" : "paused")")
         if active {
@@ -284,9 +291,13 @@ final class GeotagCameraService: NSObject, ObservableObject {
         loggedFirstGeotagAck = false
         driver?.stop()
         driver = nil
+        shutterDriver?.invalidate()
+        shutterDriver = nil
         pendingLocationRequest = false
         registration = nil
         geotagAvailable = false
+        shutterAvailable = false
+        onShutterDriverChanged?(nil)
         bridge?.invalidate(reason)
         bridge = nil
         pendingServices.removeAll()
@@ -593,6 +604,10 @@ final class GeotagCameraService: NSObject, ObservableObject {
         }
     }
 
+    static func detectShutterCapability(on link: any GATTClient) async -> Bool {
+        await link.has(FujiBLE.shutter)
+    }
+
     private func beginHandshake(_ p: CBPeripheral) {
         guard let camera = target, bridge == nil else { return }
         deadline?.cancel()
@@ -615,6 +630,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
                     return
                 }
                 self.log("\(self.connTag(connID))BLE register ok (\(session.variant.rawValue), reg=\(Self.elapsedSecondsString(since: handshakeStart)))")
+                let hasShutter = await Self.detectShutterCapability(on: link)
                 if session.supportsGeotag {
                     let driver = FujifilmDriver(host: self, link: link)
                     self.driver = driver
@@ -626,7 +642,10 @@ final class GeotagCameraService: NSObject, ObservableObject {
                     self.failed(FujiBLEError.disconnected("link dropped before registration completed"))
                     return
                 }
-                self.didRegister(session, camera: camera)
+                let shutter = hasShutter ? FujiShutterDriver(link: link) { [weak self] msg in
+                    self?.log("\(self?.connTag(connID) ?? "")\(msg)")
+                } : nil
+                self.didRegister(session, camera: camera, shutterDriver: shutter)
                 let info = await FujiBLEFlows.identity(link)
                 guard self.bridge === link, !Task.isCancelled else { return }
                 self.reportedModel = info["model"]
@@ -645,7 +664,11 @@ final class GeotagCameraService: NSObject, ObservableObject {
         }
     }
 
-    private func didRegister(_ session: RegisteredCamera, camera: PairedCamera) {
+    private func didRegister(
+        _ session: RegisteredCamera,
+        camera: PairedCamera,
+        shutterDriver: FujiShutterDriver?
+    ) {
         var confirmed = camera
         confirmed.fujifilmVariant = session.variant
         if session.variant == .secure { confirmed.token = nil }
@@ -658,6 +681,7 @@ final class GeotagCameraService: NSObject, ObservableObject {
             pairedCamera = confirmed
         }
         if !isActive {
+            shutterDriver?.invalidate()
             resetLink("paired while paused")
             state = .paused
             return
@@ -668,13 +692,16 @@ final class GeotagCameraService: NSObject, ObservableObject {
         retry?.cancel()
         retry = nil
         registration = session
+        self.shutterDriver = shutterDriver
         registeredAt = .now
         loggedFirstGeotagAck = false
         lastAcknowledgedGeotag = nil
         pendingLocationRequest = session.supportsGeotag
         if state != .ready { state = .ready }
         geotagAvailable = session.supportsGeotag
-        log("\(connTag())Registered (\(session.variant.rawValue)), GPS \(session.supportsGeotag ? "available" : "unavailable"), conn=\(Self.elapsedSecondsString(since: connectedAt)).")
+        shutterAvailable = shutterDriver != nil
+        onShutterDriverChanged?(shutterDriver)
+        log("\(connTag())Registered (\(session.variant.rawValue)), GPS \(session.supportsGeotag ? "available" : "unavailable"), Shutter \(shutterDriver != nil ? "available" : "unavailable"), conn=\(Self.elapsedSecondsString(since: connectedAt)).")
         if newlyPaired { onPaired?() }
         locationUpdated()
     }
@@ -975,6 +1002,7 @@ extension GeotagCameraService {
         discoveredCameras = []
         connectionError = nil
         self.state = state
+        self.shutterAvailable = demo && isActive
         self.pairedCamera = pairedCamera
         self.lastAcknowledgedGeotag = lastAcknowledgedGeotag
         self.syncCount = syncCount
