@@ -142,6 +142,39 @@ struct SettingsView: View {
                     }
                     .tint(.green)
 
+                    if model.camera.pairedCamera != nil {
+                        if model.areLiveActivitiesEnabled {
+                            Toggle(isOn: Binding(
+                                get: { model.isLiveActivityRunning },
+                                set: { model.setLiveActivityEnabled($0) }
+                            )) {
+                                SettingsRowLabel(
+                                    title: "Live Activity",
+                                    subtitle: liveActivitySubtitle,
+                                    icon: "platter.filled.top.iphone",
+                                    color: .blue
+                                )
+                            }
+                            .tint(.green)
+                            .disabled(!model.isBackgroundActive)
+                        } else {
+                            Button(action: openAppSettings) {
+                                HStack {
+                                    SettingsRowLabel(
+                                        title: "Live Activity",
+                                        subtitle: "Disabled in iOS Settings",
+                                        icon: "platter.filled.top.iphone",
+                                        color: .secondary
+                                    )
+                                    Spacer()
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                    }
+
                     Toggle(isOn: Binding(
                         get: { model.isDemoMode },
                         set: { model.setDemoMode($0) }
@@ -443,6 +476,15 @@ struct SettingsView: View {
             }
             .padding(.vertical, 4)
         }
+    }
+
+    private var liveActivitySubtitle: LocalizedStringKey {
+        if !model.isBackgroundActive {
+            return "Off while Koma is paused"
+        }
+        return model.isLiveActivityRunning
+            ? "Showing on Lock Screen & Dynamic Island"
+            : "Off · Turn on to show while tagging"
     }
 
     private var authorizationLabel: String {

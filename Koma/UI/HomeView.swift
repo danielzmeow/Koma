@@ -74,6 +74,10 @@ struct HomeView: View {
                         banner
                     }
 
+                    if let banner = liveActivityRestoreBanner {
+                        banner
+                    }
+
                     heroGeoArea
                 }
                 .padding(.horizontal, 20)
@@ -168,6 +172,10 @@ struct HomeView: View {
             .komaCard(cornerRadius: 22, padding: 18)
 
             if let banner = permissionBanner {
+                banner
+            }
+
+            if let banner = liveActivityRestoreBanner {
                 banner
             }
 
@@ -463,6 +471,49 @@ struct HomeView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .komaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), tint: Color.komaWaiting, interactive: true)
+            }
+            .buttonStyle(.plain)
+        )
+    }
+
+    private var liveActivityRestoreBanner: AnyView? {
+        guard model.shouldShowLiveActivityRestoreBanner else { return nil }
+        let enabled = model.areLiveActivitiesEnabled
+
+        return AnyView(
+            Button {
+                if enabled {
+                    _ = model.restoreLiveActivity()
+                } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                    openURL(url)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "rectangle.badge.plus")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.komaActive)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(enabled ? String(localized: "Live Activity Dismissed") : String(localized: "Live Activities Disabled"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(enabled
+                             ? String(localized: "Tap to restore Lock Screen & Dynamic Island")
+                             : String(localized: "Enable Live Activities in iOS Settings"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text(enabled ? String(localized: "Show") : String(localized: "Settings"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.komaPrimaryButtonFg)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.komaPrimaryButtonBg, in: Capsule())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .komaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), tint: Color.komaActive, interactive: true)
             }
             .buttonStyle(.plain)
         )

@@ -15,9 +15,9 @@ struct KomaApp: App {
             RootView()
                 .environmentObject(AppModel.shared)
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
-                AppModel.shared.studio.handleAppDidBecomeActive()
+                AppModel.shared.handleAppDidBecomeActive()
             }
         }
     }

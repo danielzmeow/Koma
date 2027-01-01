@@ -10,7 +10,7 @@ import AppIntents
 import Foundation
 
 public enum GeotagIntentBridge {
-    @MainActor public static var toggleHandler: (() -> Void)?
+    @MainActor public static var toggleHandler: (@MainActor () async -> Void)?
 }
 
 public struct ToggleGeotagIntent: LiveActivityIntent {
@@ -23,8 +23,8 @@ public struct ToggleGeotagIntent: LiveActivityIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult {
-        await MainActor.run {
-            GeotagIntentBridge.toggleHandler?()
+        if let handler = await MainActor.run(body: { GeotagIntentBridge.toggleHandler }) {
+            await handler()
         }
         return .result()
     }

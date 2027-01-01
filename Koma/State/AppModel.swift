@@ -71,7 +71,7 @@ final class AppModel: ObservableObject {
 
     private init() {
         GeotagIntentBridge.toggleHandler = { [weak self] in
-            self?.toggleBackgroundActiveFromIntent()
+            await self?.toggleBackgroundActiveFromIntent()
         }
 
         camera.objectWillChange
@@ -84,6 +84,9 @@ final class AppModel: ObservableObject {
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
         studio.objectWillChange
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        liveActivity.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
     }
@@ -134,6 +137,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] isConnected in
                 guard let self, !self.isDemoMode else { return }
                 if isConnected { self.location.start() } else { self.location.stop() }
+                self.reconcileLiveActivity(force: true)
             }
             .store(in: &cancellables)
 
@@ -157,17 +161,36 @@ final class AppModel: ObservableObject {
         liveActivity.endSynchronouslyForTermination()
     }
 
+    func handleAppDidBecomeActive() {
+        studio.handleAppDidBecomeActive()
+        reconcileLiveActivity(force: true, allowStart: true)
+    }
+
     var isBackgroundActive: Bool { camera.isActive }
-    func setBackgroundActive(_ active: Bool, keepLiveActivityWhenPaused: Bool = false) {
+    var isLiveActivityRunning: Bool { liveActivity.isRunning }
+    var areLiveActivitiesEnabled: Bool { liveActivity.areActivitiesEnabled }
+    var liveActivityDismissalReason: LiveActivityDismissalReason? { liveActivity.dismissalReason }
+
+    var shouldShowLiveActivityRestoreBanner: Bool {
+        camera.isActive
+            && camera.pairedCamera != nil
+            && !liveActivity.isRunning
+            && liveActivity.dismissalReason == .external
+    }
+
+    func setBackgroundActive(_ active: Bool) {
         if !active {
             location.stop()
             if transfer.wifiPhase == .wakingBLE { transfer.disconnectWifi() }
         }
+        finishSetBackgroundActive(active)
+    }
+
+    private func finishSetBackgroundActive(_ active: Bool) {
         camera.setActive(active)
+        liveActivity.resetDismissalState()
         if active {
             startLiveActivityIfPaired()
-        } else if keepLiveActivityWhenPaused, camera.pairedCamera != nil {
-            refreshLiveActivity(force: true)
         } else {
             liveActivity.end()
         }
@@ -188,11 +211,33 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func toggleBackgroundActiveFromIntent() {
-        if camera.isActive {
-            setBackgroundActive(false, keepLiveActivityWhenPaused: true)
+    func toggleBackgroundActiveFromIntent() async {
+        let next = !camera.isActive
+        if !next {
+            location.stop()
+            if transfer.wifiPhase == .wakingBLE { transfer.disconnectWifi() }
+            finishSetBackgroundActive(false)
+            await liveActivity.waitForPendingEnds()
         } else {
             setBackgroundActive(true)
+        }
+    }
+
+    @discardableResult
+    func restoreLiveActivity() -> Bool {
+        guard camera.isActive, let paired = camera.pairedCamera else { return false }
+        return liveActivity.restore(liveActivityState(for: paired))
+    }
+
+    func setLiveActivityEnabled(_ enabled: Bool) {
+        guard camera.isActive, let paired = camera.pairedCamera else {
+            liveActivity.end()
+            return
+        }
+        if enabled {
+            _ = liveActivity.restore(liveActivityState(for: paired))
+        } else {
+            liveActivity.dismissByUser()
         }
     }
 
@@ -236,31 +281,40 @@ final class AppModel: ObservableObject {
 
     // MARK: Live Activity
 
+    private var isForegroundActive: Bool {
+        UIApplication.shared.applicationState == .active
+    }
+
     private func syncLiveActivityOnLaunch() {
-        guard let paired = camera.pairedCamera else { return }
-        if camera.isActive, UIApplication.shared.applicationState != .background {
-            startLiveActivity(for: paired)
-        } else {
-            adoptLiveActivityIfRunning(for: paired)
-        }
+        reconcileLiveActivity(force: true, allowStart: isForegroundActive)
     }
 
     private func startLiveActivityIfPaired() {
-        guard camera.isActive, let paired = camera.pairedCamera else { return }
-        startLiveActivity(for: paired)
-    }
-
-    private func startLiveActivity(for paired: PairedCamera) {
-        liveActivity.start(liveActivityState(for: paired))
-    }
-
-    private func adoptLiveActivityIfRunning(for paired: PairedCamera) {
-        liveActivity.adoptIfRunning(liveActivityState(for: paired))
+        liveActivity.resetDismissalState()
+        guard camera.isActive, let paired = camera.pairedCamera else {
+            liveActivity.end()
+            return
+        }
+        guard isForegroundActive else {
+            liveActivity.adoptIfRunning(liveActivityState(for: paired))
+            return
+        }
+        _ = liveActivity.start(liveActivityState(for: paired))
     }
 
     private func refreshLiveActivity(force: Bool = false) {
-        guard let paired = camera.pairedCamera else { return }
-        liveActivity.update(liveActivityState(for: paired), force: force)
+        reconcileLiveActivity(force: force, allowStart: isForegroundActive)
+    }
+
+    private func reconcileLiveActivity(force: Bool = false, allowStart: Bool? = nil) {
+        let shouldRun = camera.isActive && camera.pairedCamera != nil
+        let state = camera.pairedCamera.map { liveActivityState(for: $0) }
+        liveActivity.reconcile(
+            shouldBeRunning: shouldRun,
+            allowStart: allowStart ?? isForegroundActive,
+            state: state,
+            force: force
+        )
     }
 
     private func liveActivityState(for paired: PairedCamera) -> GeotagActivityAttributes.ContentState {
@@ -370,6 +424,8 @@ final class AppModel: ObservableObject {
                 "[Demo] Sent GPS 31.205830, 121.446120 (alt 14m)",
                 "[Demo] Loaded 6 sample frames & C1–C7 demo slots",
             ])
+            liveActivity.resetDismissalState()
+            reconcileLiveActivity(force: true)
         } else {
             location.stop()
             location.applyDemoLocation(nil, placeName: nil)
