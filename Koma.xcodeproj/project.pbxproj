@@ -804,10 +804,10 @@
 /* Begin XCRemoteSwiftPackageReference section */
 		A1F000012FD2000100A608D3 /* XCRemoteSwiftPackageReference "fujikit" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/maam00/fujikit.git";
+			repositoryURL = "https://github.com/danielzmeow/fujikit.git";
 			requirement = {
-				kind = upToNextMinorVersion;
-				minimumVersion = 0.9.1;
+				branch = "fix/sandbox-import-directories";
+				kind = branch;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

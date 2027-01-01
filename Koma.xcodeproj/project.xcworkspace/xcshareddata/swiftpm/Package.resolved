@@ -1,13 +1,13 @@
 {
-  "originHash" : "2a9726bec1d76cfaed3883ada506c9d51e62b7c7aed069b52acefaaae10bae8f",
+  "originHash" : "f641629df128895e4bd80c4c580f583084d0bb862f6ba8b68c487bffedcfb430",
   "pins" : [
     {
       "identity" : "fujikit",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/maam00/fujikit.git",
+      "location" : "https://github.com/danielzmeow/fujikit.git",
       "state" : {
-        "revision" : "9a1e366c81136f229ef6b54fb906f4b176ec251d",
-        "version" : "0.9.1"
+        "branch" : "fix/sandbox-import-directories",
+        "revision" : "50c2dd16d048b54883a10ad3750c1589517b5e16"
       }
     }
   ],
